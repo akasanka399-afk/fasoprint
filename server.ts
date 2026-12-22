@@ -1,0 +1,954 @@
+import crypto from 'crypto';
+import dotenv from 'dotenv';
+import express from 'express';
+import fs from 'fs';
+import http from 'http';
+import multer from 'multer';
+import path from 'path';
+import { WebSocket, WebSocketServer } from 'ws';
+
+dotenv.config();
+
+const PORT = Number(process.env.PORT || 3000);
+const UPLOAD_DIR = path.resolve('/tmp/fasoprint-uploads');
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const JOB_TTL_MS = 2 * 60 * 60 * 1000;
+
+if (!fs.existsSync(UPLOAD_DIR)) {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+}
+
+interface StoredShop {
+  ownerId: string;
+  shopId: string;
+  shopCode: string;
+  name: string;
+  city: string;
+  district: string;
+  pin: string;
+  bwA4Price: number;
+  colorA4Price: number;
+  bwA3Price: number;
+  colorA3Price: number;
+  idPhotoPrice: number;
+  laminationPrice: number;
+  bindingPrice: number;
+}
+
+interface StoredFile {
+  id: string;
+  originalName: string;
+  mimeType: string;
+  sizeBytes: number;
+  diskPath: string;
+  url: string;
+  deleted?: boolean;
+}
+
+interface StoredJob {
+  id: string;
+  jobCode: string;
+  shopCode: string;
+  pin: string;
+  customerName: string;
+  copies: number;
+  colorMode: 'bw' | 'color';
+  paperFormat: 'A4' | 'A3' | 'ID';
+  sides: 'single' | 'duplex';
+  finishing: 'none' | 'lamination' | 'binding';
+  estimatedPages: number;
+  amountFcfa: number;
+  status: 'queued' | 'printing' | 'printed' | 'cancelled';
+  paymentMethod: 'cash' | 'orange_money' | 'moov_money' | 'wave' | 'unpaid';
+  source: 'qr' | 'counter';
+  files: StoredFile[];
+  filesDeleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+const shops = new Map<string, StoredShop>();
+const jobs = new Map<string, StoredJob>();
+const fileIndex = new Map<string, StoredFile>();
+const wsRooms = new Map<string, Set<WebSocket>>();
+let jobSeq = 400;
+
+// Secrétariat de démonstration pré-chargé pour tester le flux QR immédiatement
+const DEMO_CODE = 'BF-OUAGA-2041';
+shops.set(DEMO_CODE, {
+  ownerId: 'demo-owner',
+  shopId: 'demo-shop',
+  shopCode: DEMO_CODE,
+  name: 'Secrétariat Wend-Panga',
+  city: 'Ouagadougou',
+  district: 'Zone du Bois',
+  pin: '742304',
+  bwA4Price: 50,
+  colorA4Price: 200,
+  bwA3Price: 100,
+  colorA3Price: 500,
+  idPhotoPrice: 1000,
+  laminationPrice: 300,
+  bindingPrice: 750,
+});
+
+function sanitizeShopCode(code: string): string {
+  return String(code || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9-]/g, '')
+    .slice(0, 24);
+}
+
+function calculateServerPrice(
+  input: {
+    fileCount: number;
+    copies: number;
+    colorMode: 'bw' | 'color';
+    paperFormat: 'A4' | 'A3' | 'ID';
+    sides: 'single' | 'duplex';
+    finishing: 'none' | 'lamination' | 'binding';
+  },
+  shop: StoredShop
+): number {
+  const safeFiles = Math.max(1, Math.min(50, Math.round(input.fileCount)));
+  const safeCopies = Math.max(1, Math.min(500, Math.round(input.copies)));
+
+  let unitPrice = shop.bwA4Price;
+  if (input.paperFormat === 'ID') {
+    unitPrice = shop.idPhotoPrice;
+  } else if (input.paperFormat === 'A3') {
+    unitPrice = input.colorMode === 'color' ? shop.colorA3Price : shop.bwA3Price;
+  } else {
+    unitPrice = input.colorMode === 'color' ? shop.colorA4Price : shop.bwA4Price;
+  }
+
+  const sidesFactor = input.sides === 'duplex' && input.paperFormat !== 'ID' ? 0.9 : 1;
+  const printTotal = safeFiles * safeCopies * unitPrice * sidesFactor;
+  const finishingTotal =
+    input.finishing === 'binding'
+      ? safeCopies * shop.bindingPrice
+      : input.finishing === 'lamination'
+        ? safeFiles * safeCopies * shop.laminationPrice
+        : 0;
+
+  return Math.max(0, Math.round((printTotal + finishingTotal) / 25) * 25);
+}
+
+function publicJob(job: StoredJob) {
+  return {
+    ...job,
+    files: job.files.map(({ diskPath: _ignored, ...rest }) => rest),
+  };
+}
+
+function broadcastToRoom(shopCode: string, payload: unknown) {
+  const room = wsRooms.get(shopCode);
+  if (!room) return;
+  const data = JSON.stringify(payload);
+  for (const client of room) {
+    if (client.readyState === WebSocket.OPEN) {
+      client.send(data);
+    }
+  }
+}
+
+function shredJobFiles(job: StoredJob) {
+  for (const f of job.files) {
+    if (f.diskPath && fs.existsSync(f.diskPath)) {
+      try {
+        fs.unlinkSync(f.diskPath);
+      } catch {
+        // Ignorer si déjà supprimé
+      }
+    }
+    f.deleted = true;
+    fileIndex.delete(f.id);
+  }
+  job.filesDeleted = true;
+  job.updatedAt = new Date().toISOString();
+}
+
+// Nettoyage automatique des fichiers expirés (confidentialité des CNIB / diplômes)
+setInterval(() => {
+  const now = Date.now();
+  for (const job of jobs.values()) {
+    if (!job.filesDeleted && new Date(job.expiresAt).getTime() <= now) {
+      shredJobFiles(job);
+      broadcastToRoom(job.shopCode, {
+        type: 'job:updated',
+        job: publicJob(job),
+      });
+    }
+  }
+}, 5 * 60 * 1000).unref();
+
+const storage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname || '').toLowerCase().slice(0, 8);
+    const safeExt = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? ext : '.bin';
+    cb(null, `${crypto.randomUUID()}${safeExt}`);
+  },
+});
+
+const upload = multer({
+  storage,
+  limits: {
+    fileSize: MAX_FILE_BYTES,
+    files: 10,
+  },
+  fileFilter: (_req, file, cb) => {
+    const allowed = [
+      'application/pdf',
+      'image/jpeg',
+      'image/jpg',
+      'image/png',
+      'image/webp',
+    ];
+    if (allowed.includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new Error('Format non supporté. Envoyez uniquement des PDF ou des images (JPG, PNG, WebP).'));
+    }
+  },
+});
+
+async function startServer() {
+  const app = express();
+  app.use(express.json({ limit: '1mb' }));
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true });
+  });
+
+  // Vérification serveur du code PIN administrateur (avec limitation anti-bruteforce)
+  const adminPinValue = String(process.env.ADMIN_PIN || '704783').trim();
+  const pinAttempts = new Map<string, { count: number; lockedUntil: number }>();
+
+  app.post('/api/admin/verify-pin', (req, res) => {
+    const clientKey = String(req.ip || req.socket.remoteAddress || 'global');
+    const now = Date.now();
+    const record = pinAttempts.get(clientKey) || { count: 0, lockedUntil: 0 };
+
+    if (record.lockedUntil > now) {
+      const waitSec = Math.ceil((record.lockedUntil - now) / 1000);
+      res.status(429).json({
+        ok: false,
+        error: `Trop de tentatives. Réessayez dans ${waitSec} s.`,
+      });
+      return;
+    }
+
+    const submitted = String((req.body as { pin?: unknown })?.pin || '').trim();
+    if (!/^[0-9]{6}$/.test(submitted)) {
+      res.status(400).json({ ok: false, error: 'Saisissez un code PIN à 6 chiffres.' });
+      return;
+    }
+
+    const expectedBuf = Buffer.from(adminPinValue.padEnd(6, '0').slice(0, 6), 'utf8');
+    const submittedBuf = Buffer.from(submitted, 'utf8');
+    const matches =
+      expectedBuf.length === submittedBuf.length &&
+      crypto.timingSafeEqual(expectedBuf, submittedBuf);
+
+    if (matches) {
+      pinAttempts.delete(clientKey);
+      res.json({ ok: true });
+      return;
+    }
+
+    const nextCount = record.count + 1;
+    if (nextCount >= 5) {
+      pinAttempts.set(clientKey, { count: 0, lockedUntil: now + 30 * 1000 });
+      res.status(429).json({
+        ok: false,
+        error: 'Code PIN incorrect. Accès bloqué pendant 30 s.',
+      });
+      return;
+    }
+
+    pinAttempts.set(clientKey, { count: nextCount, lockedUntil: 0 });
+    res.status(401).json({
+      ok: false,
+      error: `Code PIN incorrect (${5 - nextCount} essai${5 - nextCount > 1 ? 's' : ''} restant${5 - nextCount > 1 ? 's' : ''}).`,
+    });
+  });
+
+  app.post('/api/shops/sync', (req, res) => {
+    const body = req.body as Partial<StoredShop>;
+    const shopCode = sanitizeShopCode(body.shopCode || '');
+    if (shopCode.length < 4 || !body.name || !body.city || !body.district || !body.pin) {
+      res.status(400).json({ error: 'Données du secrétariat incomplètes.' });
+      return;
+    }
+    if (!/^[0-9]{6}$/.test(String(body.pin))) {
+      res.status(400).json({ error: 'Code PIN invalide (6 chiffres requis).' });
+      return;
+    }
+    const stored: StoredShop = {
+      ownerId: String(body.ownerId || 'owner').slice(0, 128),
+      shopId: String(body.shopId || shopCode).slice(0, 128),
+      shopCode,
+      name: String(body.name).trim().slice(0, 80),
+      city: String(body.city).trim().slice(0, 60),
+      district: String(body.district).trim().slice(0, 80),
+      pin: String(body.pin),
+      bwA4Price: Math.max(0, Math.min(1000000, Number(body.bwA4Price ?? 50))),
+      colorA4Price: Math.max(0, Math.min(1000000, Number(body.colorA4Price ?? 200))),
+      bwA3Price: Math.max(0, Math.min(1000000, Number(body.bwA3Price ?? 100))),
+      colorA3Price: Math.max(0, Math.min(1000000, Number(body.colorA3Price ?? 500))),
+      idPhotoPrice: Math.max(0, Math.min(1000000, Number(body.idPhotoPrice ?? 1000))),
+      laminationPrice: Math.max(0, Math.min(1000000, Number(body.laminationPrice ?? 300))),
+      bindingPrice: Math.max(0, Math.min(1000000, Number(body.bindingPrice ?? 750))),
+    };
+    shops.set(shopCode, stored);
+    res.json({ ok: true, shop: stored });
+  });
+
+  app.get('/api/shops/:shopCode', (req, res) => {
+    const shopCode = sanitizeShopCode(req.params.shopCode);
+    const shop = shops.get(shopCode);
+    if (!shop) {
+      res.status(404).json({ error: 'Secrétariat introuvable.' });
+      return;
+    }
+    res.json(shop);
+  });
+
+  app.get('/api/print-jobs', (req, res) => {
+    const shopCode = sanitizeShopCode(String(req.query.shopCode || DEMO_CODE));
+    const list = Array.from(jobs.values())
+      .filter((j) => j.shopCode === shopCode)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map(publicJob);
+    res.json({ jobs: list });
+  });
+
+  app.post('/api/print-jobs', upload.array('files', 10), (req, res) => {
+    const uploadedFiles = (req.files as Express.Multer.File[]) || [];
+    if (uploadedFiles.length === 0) {
+      res.status(400).json({ error: 'Ajoutez au moins une photo ou un document PDF.' });
+      return;
+    }
+
+    const shopCode = sanitizeShopCode(req.body.shopCode || DEMO_CODE);
+    const shop = shops.get(shopCode);
+    if (!shop) {
+      for (const f of uploadedFiles) {
+        if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
+      }
+      res.status(404).json({ error: 'Code secrétariat invalide.' });
+      return;
+    }
+
+    const copies = Math.max(1, Math.min(500, Number(req.body.copies || 1)));
+    const colorMode: 'bw' | 'color' = req.body.colorMode === 'color' ? 'color' : 'bw';
+    const paperFormat: 'A4' | 'A3' | 'ID' =
+      req.body.paperFormat === 'A3'
+        ? 'A3'
+        : req.body.paperFormat === 'ID'
+          ? 'ID'
+          : 'A4';
+    const sides: 'single' | 'duplex' = req.body.sides === 'duplex' ? 'duplex' : 'single';
+    const finishing: 'none' | 'lamination' | 'binding' =
+      req.body.finishing === 'lamination'
+        ? 'lamination'
+        : req.body.finishing === 'binding'
+          ? 'binding'
+          : 'none';
+    const customerName =
+      String(req.body.customerName || '').trim().slice(0, 60) || 'Client au comptoir';
+    const source: 'qr' | 'counter' = req.body.source === 'counter' ? 'counter' : 'qr';
+
+    const storedFiles: StoredFile[] = uploadedFiles.map((f) => {
+      const id = crypto.randomUUID();
+      const stored: StoredFile = {
+        id,
+        originalName: path.basename(f.originalname || 'document').slice(0, 120),
+        mimeType: f.mimetype,
+        sizeBytes: f.size,
+        diskPath: f.path,
+        url: `/api/files/${id}`,
+        deleted: false,
+      };
+      fileIndex.set(id, stored);
+      return stored;
+    });
+
+    jobSeq += 1;
+    const now = new Date();
+    const job: StoredJob = {
+      id: `job_${crypto.randomUUID()}`,
+      jobCode: `#${jobSeq}`,
+      shopCode,
+      pin: shop.pin,
+      customerName,
+      copies,
+      colorMode,
+      paperFormat,
+      sides,
+      finishing,
+      estimatedPages: storedFiles.length * copies,
+      amountFcfa: calculateServerPrice(
+        {
+          fileCount: storedFiles.length,
+          copies,
+          colorMode,
+          paperFormat,
+          sides,
+          finishing,
+        },
+        shop
+      ),
+      status: 'queued',
+      paymentMethod: 'unpaid',
+      source,
+      files: storedFiles,
+      filesDeleted: false,
+      createdAt: now.toISOString(),
+      updatedAt: now.toISOString(),
+      expiresAt: new Date(now.getTime() + JOB_TTL_MS).toISOString(),
+    };
+
+    jobs.set(job.id, job);
+    broadcastToRoom(shopCode, { type: 'job:created', job: publicJob(job) });
+    res.status(201).json({ job: publicJob(job) });
+  });
+
+  app.get('/api/files/:fileId', (req, res) => {
+    const file = fileIndex.get(req.params.fileId);
+    if (!file || file.deleted || !fs.existsSync(file.diskPath)) {
+      res.status(404).json({ error: 'Ce fichier a été supprimé pour confidentialité.' });
+      return;
+    }
+    res.setHeader('Content-Type', file.mimeType);
+    res.setHeader(
+      'Content-Disposition',
+      `inline; filename="${file.originalName.replace(/"/g, '')}"`
+    );
+    fs.createReadStream(file.diskPath).pipe(res);
+  });
+
+  app.patch('/api/print-jobs/:jobId', (req, res) => {
+    const job = jobs.get(req.params.jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Tâche introuvable.' });
+      return;
+    }
+
+    const { status, paymentMethod, autoDelete } = req.body as {
+      status?: StoredJob['status'];
+      paymentMethod?: StoredJob['paymentMethod'];
+      autoDelete?: boolean;
+    };
+
+    if (status && ['queued', 'printing', 'printed', 'cancelled'].includes(status)) {
+      job.status = status;
+    }
+    if (
+      paymentMethod &&
+      ['cash', 'orange_money', 'moov_money', 'wave', 'unpaid'].includes(paymentMethod)
+    ) {
+      job.paymentMethod = paymentMethod;
+    }
+    if (autoDelete && (job.status === 'printed' || job.status === 'cancelled')) {
+      shredJobFiles(job);
+    }
+
+    job.updatedAt = new Date().toISOString();
+    broadcastToRoom(job.shopCode, { type: 'job:updated', job: publicJob(job) });
+    res.json({ job: publicJob(job) });
+  });
+
+  app.delete('/api/print-jobs/:jobId/files', (req, res) => {
+    const job = jobs.get(req.params.jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Tâche introuvable.' });
+      return;
+    }
+    shredJobFiles(job);
+    broadcastToRoom(job.shopCode, { type: 'job:updated', job: publicJob(job) });
+    res.json({ job: publicJob(job) });
+  });
+
+  app.delete('/api/print-jobs/:jobId', (req, res) => {
+    const job = jobs.get(req.params.jobId);
+    if (!job) {
+      res.status(404).json({ error: 'Tâche introuvable.' });
+      return;
+    }
+    shredJobFiles(job);
+    jobs.delete(job.id);
+    broadcastToRoom(job.shopCode, { type: 'job:deleted', jobId: job.id });
+    res.json({ ok: true });
+  });
+
+  // ---------- Gestion démo / aperçu : abonnements & codes d'accès ----------
+  type SubPlan = 'essential' | 'pro' | 'network';
+  type SubStatus = 'active' | 'trial' | 'expired' | 'suspended';
+  type SubPay = 'cash' | 'orange_money' | 'moov_money' | 'wave' | 'free';
+  type CodeStatus = 'available' | 'used' | 'revoked';
+
+  interface DemoSub {
+    id: string;
+    ownerId: string;
+    shopId: string;
+    shopCode: string;
+    shopName: string;
+    city: string;
+    district: string;
+    plan: SubPlan;
+    status: SubStatus;
+    monthlyPriceFcfa: number;
+    paymentMethod: SubPay;
+    lastCodeUsed: string;
+    expiresAtIso: string;
+    createdAtIso: string;
+  }
+
+  interface DemoCode {
+    id: string;
+    code: string;
+    plan: SubPlan;
+    durationDays: number;
+    priceFcfa: number;
+    status: CodeStatus;
+    paymentMethod: SubPay;
+    note: string;
+    createdBy: string;
+    redeemedByShopId: string;
+    redeemedByShopName: string;
+    createdAtIso: string;
+  }
+
+  const daysFromNow = (days: number) =>
+    new Date(Date.now() + days * 24 * 60 * 60 * 1000).toISOString();
+
+  const demoSubs = new Map<string, DemoSub>([
+    [
+      'sub_demo_wend',
+      {
+        id: 'sub_demo_wend',
+        ownerId: 'demo-owner',
+        shopId: 'demo-shop',
+        shopCode: 'BF-OUAGA-2041',
+        shopName: 'Secrétariat Wend-Panga',
+        city: 'Ouagadougou',
+        district: 'Zone du Bois',
+        plan: 'pro',
+        status: 'active',
+        monthlyPriceFcfa: 5000,
+        paymentMethod: 'orange_money',
+        lastCodeUsed: 'FP-PRO-8K4M-2P9R',
+        expiresAtIso: daysFromNow(22),
+        createdAtIso: daysFromNow(-68),
+      },
+    ],
+    [
+      'sub_demo_sya',
+      {
+        id: 'sub_demo_sya',
+        ownerId: 'demo-owner-2',
+        shopId: 'shop-bobo-1182',
+        shopCode: 'BF-BOBO-1182',
+        shopName: 'Bureautique Sya Express',
+        city: 'Bobo-Dioulasso',
+        district: 'Koko',
+        plan: 'network',
+        status: 'active',
+        monthlyPriceFcfa: 15000,
+        paymentMethod: 'wave',
+        lastCodeUsed: 'FP-NET-7H3Q-5W2D',
+        expiresAtIso: daysFromNow(5),
+        createdAtIso: daysFromNow(-120),
+      },
+    ],
+    [
+      'sub_demo_boulkiemde',
+      {
+        id: 'sub_demo_boulkiemde',
+        ownerId: 'demo-owner-3',
+        shopId: 'shop-koudou-3044',
+        shopCode: 'BF-KOUDO-3044',
+        shopName: 'Cyber Imprimerie du Boulkiemdé',
+        city: 'Koudougou',
+        district: 'Secteur 4',
+        plan: 'pro',
+        status: 'active',
+        monthlyPriceFcfa: 5000,
+        paymentMethod: 'moov_money',
+        lastCodeUsed: 'FP-PRO-4D9V-6T1X',
+        expiresAtIso: daysFromNow(3),
+        createdAtIso: daysFromNow(-45),
+      },
+    ],
+    [
+      'sub_demo_cascades',
+      {
+        id: 'sub_demo_cascades',
+        ownerId: 'demo-owner-4',
+        shopId: 'shop-banfo-7721',
+        shopCode: 'BF-BANFO-7721',
+        shopName: 'Secrétariat Les Cascades',
+        city: 'Banfora',
+        district: 'Tionouna',
+        plan: 'essential',
+        status: 'trial',
+        monthlyPriceFcfa: 0,
+        paymentMethod: 'free',
+        lastCodeUsed: '',
+        expiresAtIso: daysFromNow(9),
+        createdAtIso: daysFromNow(-5),
+      },
+    ],
+    [
+      'sub_demo_yatenga',
+      {
+        id: 'sub_demo_yatenga',
+        ownerId: 'demo-owner-5',
+        shopId: 'shop-ouahi-5519',
+        shopCode: 'BF-OUAHI-5519',
+        shopName: 'Centre Bureautique Yatenga',
+        city: 'Ouahigouya',
+        district: 'Secteur 1',
+        plan: 'pro',
+        status: 'expired',
+        monthlyPriceFcfa: 5000,
+        paymentMethod: 'cash',
+        lastCodeUsed: 'FP-PRO-2N6C-9B4K',
+        expiresAtIso: daysFromNow(-4),
+        createdAtIso: daysFromNow(-94),
+      },
+    ],
+  ]);
+
+  const demoCodes = new Map<string, DemoCode>([
+    [
+      'FP-PRO-5M9Q-8R3K',
+      {
+        id: 'FP-PRO-5M9Q-8R3K',
+        code: 'FP-PRO-5M9Q-8R3K',
+        plan: 'pro',
+        durationDays: 30,
+        priceFcfa: 5000,
+        status: 'available',
+        paymentMethod: 'orange_money',
+        note: 'Lot revendeur Gounghin',
+        createdBy: 'demo-admin',
+        redeemedByShopId: '',
+        redeemedByShopName: '',
+        createdAtIso: daysFromNow(-2),
+      },
+    ],
+    [
+      'FP-PRO-7T2W-4H6N',
+      {
+        id: 'FP-PRO-7T2W-4H6N',
+        code: 'FP-PRO-7T2W-4H6N',
+        plan: 'pro',
+        durationDays: 90,
+        priceFcfa: 15000,
+        status: 'available',
+        paymentMethod: 'moov_money',
+        note: 'Client Ouahigouya renouvellement',
+        createdBy: 'demo-admin',
+        redeemedByShopId: '',
+        redeemedByShopName: '',
+        createdAtIso: daysFromNow(-1),
+      },
+    ],
+    [
+      'FP-NET-3V8J-6L2P',
+      {
+        id: 'FP-NET-3V8J-6L2P',
+        code: 'FP-NET-3V8J-6L2P',
+        plan: 'network',
+        durationDays: 30,
+        priceFcfa: 15000,
+        status: 'available',
+        paymentMethod: 'wave',
+        note: 'Multi-agences Bobo-Dioulasso',
+        createdBy: 'demo-admin',
+        redeemedByShopId: '',
+        redeemedByShopName: '',
+        createdAtIso: daysFromNow(-3),
+      },
+    ],
+    [
+      'FP-PRO-8K4M-2P9R',
+      {
+        id: 'FP-PRO-8K4M-2P9R',
+        code: 'FP-PRO-8K4M-2P9R',
+        plan: 'pro',
+        durationDays: 30,
+        priceFcfa: 5000,
+        status: 'used',
+        paymentMethod: 'orange_money',
+        note: 'Activation initiale',
+        createdBy: 'demo-admin',
+        redeemedByShopId: 'demo-shop',
+        redeemedByShopName: 'Secrétariat Wend-Panga',
+        createdAtIso: daysFromNow(-10),
+      },
+    ],
+    [
+      'FP-PRO-9Z4B-3C7F',
+      {
+        id: 'FP-PRO-9Z4B-3C7F',
+        code: 'FP-PRO-9Z4B-3C7F',
+        plan: 'pro',
+        durationDays: 30,
+        priceFcfa: 5000,
+        status: 'revoked',
+        paymentMethod: 'cash',
+        note: 'Annulé — erreur de saisie',
+        createdBy: 'demo-admin',
+        redeemedByShopId: '',
+        redeemedByShopName: '',
+        createdAtIso: daysFromNow(-14),
+      },
+    ],
+  ]);
+
+  app.get('/api/admin/subscriptions', (_req, res) => {
+    const list = Array.from(demoSubs.values()).sort(
+      (a, b) => new Date(b.createdAtIso).getTime() - new Date(a.createdAtIso).getTime()
+    );
+    res.json({ subscriptions: list });
+  });
+
+  app.post('/api/admin/subscriptions', (req, res) => {
+    const body = req.body as Partial<DemoSub> & { durationDays?: number };
+    const shopName = String(body.shopName || '').trim().slice(0, 80);
+    const city = String(body.city || 'Ouagadougou').trim().slice(0, 60);
+    const district = String(body.district || 'Centre-ville').trim().slice(0, 80);
+    const plan: SubPlan =
+      body.plan === 'network' ? 'network' : body.plan === 'pro' ? 'pro' : 'essential';
+    const paymentMethod: SubPay = ['cash', 'orange_money', 'moov_money', 'wave', 'free'].includes(
+      String(body.paymentMethod)
+    )
+      ? (body.paymentMethod as SubPay)
+      : 'orange_money';
+    const durationDays = Math.max(1, Math.min(730, Number(body.durationDays || 30)));
+    if (shopName.length < 2) {
+      res.status(400).json({ error: 'Le nom du secrétariat est requis.' });
+      return;
+    }
+
+    const monthlyPriceFcfa = plan === 'network' ? 15000 : plan === 'pro' ? 5000 : 0;
+    const prefix = city
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-zA-Z]/g, '')
+      .slice(0, 5)
+      .toUpperCase() || 'OUAGA';
+    const shopCode = `BF-${prefix}-${Math.floor(1000 + Math.random() * 9000)}`;
+    const id = `sub_${crypto.randomUUID().slice(0, 12)}`;
+    const sub: DemoSub = {
+      id,
+      ownerId: 'demo-owner',
+      shopId: `shop_${id}`,
+      shopCode,
+      shopName,
+      city,
+      district,
+      plan,
+      status: paymentMethod === 'free' && plan === 'essential' ? 'trial' : 'active',
+      monthlyPriceFcfa,
+      paymentMethod,
+      lastCodeUsed: String(body.lastCodeUsed || '').slice(0, 32),
+      expiresAtIso: daysFromNow(durationDays),
+      createdAtIso: new Date().toISOString(),
+    };
+    demoSubs.set(id, sub);
+    res.status(201).json({ subscription: sub });
+  });
+
+  app.patch('/api/admin/subscriptions/:subId', (req, res) => {
+    const sub = demoSubs.get(req.params.subId);
+    if (!sub) {
+      res.status(404).json({ error: 'Abonnement introuvable.' });
+      return;
+    }
+    const body = req.body as Partial<DemoSub>;
+    if (body.plan && ['essential', 'pro', 'network'].includes(body.plan)) {
+      sub.plan = body.plan;
+      sub.monthlyPriceFcfa = body.plan === 'network' ? 15000 : body.plan === 'pro' ? 5000 : 0;
+    }
+    if (body.status && ['active', 'trial', 'expired', 'suspended'].includes(body.status)) {
+      sub.status = body.status;
+    }
+    if (body.paymentMethod && ['cash', 'orange_money', 'moov_money', 'wave', 'free'].includes(body.paymentMethod)) {
+      sub.paymentMethod = body.paymentMethod;
+    }
+    if (body.expiresAtIso) {
+      sub.expiresAtIso = body.expiresAtIso;
+    }
+    res.json({ subscription: sub });
+  });
+
+  app.get('/api/admin/access-codes', (_req, res) => {
+    const list = Array.from(demoCodes.values()).sort(
+      (a, b) => new Date(b.createdAtIso).getTime() - new Date(a.createdAtIso).getTime()
+    );
+    res.json({ codes: list });
+  });
+
+  app.post('/api/admin/access-codes', (req, res) => {
+    const body = req.body as { items?: Partial<DemoCode>[] };
+    const items = Array.isArray(body.items) ? body.items.slice(0, 50) : [];
+    if (items.length === 0) {
+      res.status(400).json({ error: 'Aucun code à enregistrer.' });
+      return;
+    }
+    const created: DemoCode[] = [];
+    for (const item of items) {
+      const code = String(item.code || '').trim().toUpperCase();
+      if (!/^FP-[A-Z]{3}-[A-Z0-9]{4}-[A-Z0-9]{4}$/.test(code)) continue;
+      const plan: SubPlan =
+        item.plan === 'network' ? 'network' : item.plan === 'pro' ? 'pro' : 'essential';
+      const entry: DemoCode = {
+        id: code,
+        code,
+        plan,
+        durationDays: Math.max(1, Math.min(730, Number(item.durationDays || 30))),
+        priceFcfa: Math.max(0, Math.min(1000000, Number(item.priceFcfa || 0))),
+        status: 'available',
+        paymentMethod: ['cash', 'orange_money', 'moov_money', 'wave', 'free'].includes(
+          String(item.paymentMethod)
+        )
+          ? (item.paymentMethod as SubPay)
+          : 'orange_money',
+        note: String(item.note || '').trim().slice(0, 120),
+        createdBy: 'demo-admin',
+        redeemedByShopId: '',
+        redeemedByShopName: '',
+        createdAtIso: new Date().toISOString(),
+      };
+      demoCodes.set(code, entry);
+      created.push(entry);
+    }
+    res.status(201).json({ codes: created });
+  });
+
+  app.patch('/api/admin/access-codes/:codeId', (req, res) => {
+    const entry = demoCodes.get(req.params.codeId.toUpperCase());
+    if (!entry) {
+      res.status(404).json({ error: 'Code introuvable.' });
+      return;
+    }
+    const { status } = req.body as { status?: CodeStatus };
+    if (status && ['available', 'revoked'].includes(status)) {
+      entry.status = status;
+    }
+    res.json({ code: entry });
+  });
+
+  app.post('/api/access-codes/redeem', (req, res) => {
+    const { code: rawCode, shopId, shopName } = req.body as {
+      code?: string;
+      shopId?: string;
+      shopName?: string;
+    };
+    const code = String(rawCode || '').trim().toUpperCase();
+    const entry = demoCodes.get(code);
+    if (!entry) {
+      res.status(404).json({ error: 'Code d’accès introuvable. Vérifiez la saisie.' });
+      return;
+    }
+    if (entry.status === 'used') {
+      res.status(409).json({ error: 'Ce code a déjà été utilisé.' });
+      return;
+    }
+    if (entry.status === 'revoked') {
+      res.status(403).json({ error: 'Ce code a été révoqué.' });
+      return;
+    }
+    entry.status = 'used';
+    entry.redeemedByShopId = String(shopId || 'demo-shop').slice(0, 128);
+    entry.redeemedByShopName = String(shopName || 'Secrétariat Wend-Panga').slice(0, 80);
+
+    const existingSub = Array.from(demoSubs.values()).find((s) => s.shopId === entry.redeemedByShopId);
+    if (existingSub) {
+      const base = Math.max(Date.now(), new Date(existingSub.expiresAtIso).getTime());
+      existingSub.plan = entry.plan;
+      existingSub.status = 'active';
+      existingSub.monthlyPriceFcfa = entry.plan === 'network' ? 15000 : entry.plan === 'pro' ? 5000 : 0;
+      existingSub.paymentMethod = entry.paymentMethod;
+      existingSub.lastCodeUsed = entry.code;
+      existingSub.expiresAtIso = new Date(base + entry.durationDays * 24 * 60 * 60 * 1000).toISOString();
+    }
+
+    res.json({
+      code: entry,
+      subscription: existingSub || null,
+    });
+  });
+
+  // Gestion propre des erreurs multer
+  app.use(
+    (
+      err: Error,
+      _req: express.Request,
+      res: express.Response,
+      _next: express.NextFunction
+    ) => {
+      if (err) {
+        res.status(400).json({ error: err.message || 'Erreur lors du transfert.' });
+      }
+    }
+  );
+
+  // Vite middleware en dev, fichiers statiques en production
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distPath = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distPath));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distPath, 'index.html'));
+    });
+  }
+
+  const server = http.createServer(app);
+  const wss = new WebSocketServer({ server, path: '/ws' });
+
+  wss.on('connection', (socket, req) => {
+    const url = new URL(req.url || '/ws', `http://localhost:${PORT}`);
+    const shopCode = sanitizeShopCode(url.searchParams.get('shopCode') || DEMO_CODE);
+
+    let room = wsRooms.get(shopCode);
+    if (!room) {
+      room = new Set();
+      wsRooms.set(shopCode, room);
+    }
+    room.add(socket);
+
+    const existingJobs = Array.from(jobs.values())
+      .filter((j) => j.shopCode === shopCode)
+      .sort((a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime())
+      .map(publicJob);
+
+    socket.send(JSON.stringify({ type: 'jobs:init', jobs: existingJobs }));
+
+    socket.on('close', () => {
+      room?.delete(socket);
+      if (room && room.size === 0) {
+        wsRooms.delete(shopCode);
+      }
+    });
+  });
+
+  server.listen(PORT, '0.0.0.0', () => {
+    console.log(`FasoPrint server listening on http://localhost:${PORT}`);
+  });
+}
+
+void startServer();

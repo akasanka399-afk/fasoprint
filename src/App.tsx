@@ -1,0 +1,292 @@
+import { useEffect, useState } from 'react';
+import { onAuthStateChanged, type User } from 'firebase/auth';
+import { registerSW } from 'virtual:pwa-register';
+import { ErrorBoundary } from './components/ErrorBoundary';
+import { LandingPage } from './components/LandingPage';
+import { Dashboard } from './components/Dashboard';
+import { AdminDashboard } from './components/AdminDashboard';
+import { AdminPinModal } from './components/AdminPinModal';
+import { CustomerSenderPage } from './components/CustomerSenderPage';
+import { OfflineIndicator } from './components/PWAInstallButton';
+import {
+  auth,
+  loadOrCreateUserShop,
+  signInWithGoogleAccount,
+  signOutAccount,
+} from './lib/firebase';
+import { PLATFORM_ADMIN_EMAIL } from './lib/plans';
+import { DEMO_SHOP, type Shop } from './types';
+
+const DEMO_FULL_SHOP: Shop = {
+  id: DEMO_SHOP.shopId,
+  ownerId: DEMO_SHOP.ownerId,
+  shopCode: DEMO_SHOP.shopCode,
+  name: DEMO_SHOP.name,
+  city: DEMO_SHOP.city,
+  district: DEMO_SHOP.district,
+  pin: DEMO_SHOP.pin,
+  phoneDisplay: '+226 70 00 00 00',
+  autoDeleteAfterPrint: true,
+  bwA4Price: DEMO_SHOP.bwA4Price,
+  colorA4Price: DEMO_SHOP.colorA4Price,
+  bwA3Price: DEMO_SHOP.bwA3Price,
+  colorA3Price: DEMO_SHOP.colorA3Price,
+  idPhotoPrice: DEMO_SHOP.idPhotoPrice,
+  laminationPrice: DEMO_SHOP.laminationPrice,
+  bindingPrice: DEMO_SHOP.bindingPrice,
+};
+
+function getInitialRoute(): { mode: 'app' | 'sender' | 'admin'; shopCode: string } {
+  if (/^\/admin\/?$/.test(window.location.pathname)) {
+    return { mode: 'admin', shopCode: DEMO_SHOP.shopCode };
+  }
+  const match = window.location.pathname.match(/^\/s\/([A-Za-z0-9-]+)\/?$/);
+  if (match) {
+    return { mode: 'sender', shopCode: match[1].toUpperCase() };
+  }
+  return { mode: 'app', shopCode: DEMO_SHOP.shopCode };
+}
+
+function FasoPrintApp() {
+  const [route, setRoute] = useState(getInitialRoute);
+  const [user, setUser] = useState<User | null>(null);
+  const [authReady, setAuthReady] = useState(false);
+  const [authLoading, setAuthLoading] = useState(false);
+  const [authError, setAuthError] = useState<string | null>(null);
+
+  const [shop, setShop] = useState<Shop | null>(null);
+  const [shopLoading, setShopLoading] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
+  const [demoShop, setDemoShop] = useState<Shop>(DEMO_FULL_SHOP);
+  const [adminUnlocked, setAdminUnlocked] = useState(() => {
+    try {
+      return sessionStorage.getItem('fasoprint_admin_unlocked') === '1';
+    } catch {
+      return false;
+    }
+  });
+  const [pinModalOpen, setPinModalOpen] = useState(false);
+
+  useEffect(() => {
+    const onPopState = () => setRoute(getInitialRoute());
+    window.addEventListener('popstate', onPopState);
+    return () => window.removeEventListener('popstate', onPopState);
+  }, []);
+
+  useEffect(() => {
+    try {
+      registerSW({ immediate: true });
+    } catch {
+      // Service worker ignoré si indisponible
+    }
+  }, []);
+
+  useEffect(() => {
+    const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
+      setUser(nextUser);
+      setAuthReady(true);
+      if (nextUser) {
+        setShopLoading(true);
+        try {
+          const loaded = await loadOrCreateUserShop(nextUser.uid, nextUser.displayName);
+          setShop(loaded);
+          setDemoMode(false);
+        } catch (err) {
+          console.error('Erreur chargement secrétariat:', err);
+          setAuthError('Impossible de charger votre secrétariat pour le moment.');
+        } finally {
+          setShopLoading(false);
+        }
+      } else {
+        setShop(null);
+      }
+    });
+    return unsubscribe;
+  }, []);
+
+  const navigateToSender = (shopCode: string) => {
+    window.history.pushState({}, '', `/s/${shopCode}`);
+    setRoute({ mode: 'sender', shopCode });
+  };
+
+  const requestAdminAccess = () => {
+    if (adminUnlocked) {
+      window.history.pushState({}, '', '/admin');
+      setRoute({ mode: 'admin', shopCode: DEMO_SHOP.shopCode });
+      return;
+    }
+    setPinModalOpen(true);
+  };
+
+  const handleAdminPinSuccess = () => {
+    try {
+      sessionStorage.setItem('fasoprint_admin_unlocked', '1');
+    } catch {
+      // Ignorer si sessionStorage indisponible
+    }
+    setAdminUnlocked(true);
+    setPinModalOpen(false);
+    window.history.pushState({}, '', '/admin');
+    setRoute({ mode: 'admin', shopCode: DEMO_SHOP.shopCode });
+  };
+
+  const handleAdminLock = () => {
+    try {
+      sessionStorage.removeItem('fasoprint_admin_unlocked');
+    } catch {
+      // Ignorer si sessionStorage indisponible
+    }
+    setAdminUnlocked(false);
+    setPinModalOpen(false);
+    window.history.pushState({}, '', '/');
+    setRoute({ mode: 'app', shopCode: DEMO_SHOP.shopCode });
+  };
+
+  const navigateToHome = () => {
+    window.history.pushState({}, '', '/');
+    setRoute({ mode: 'app', shopCode: DEMO_SHOP.shopCode });
+  };
+
+  const handleSignIn = async () => {
+    setAuthLoading(true);
+    setAuthError(null);
+    try {
+      await signInWithGoogleAccount();
+    } catch (err) {
+      setAuthError(
+        err instanceof Error && err.message.includes('popup-closed')
+          ? 'Connexion annulée.'
+          : 'Impossible d’ouvrir la connexion Google. Réessayez.'
+      );
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleSignOut = async () => {
+    if (demoMode && !user) {
+      setDemoMode(false);
+      navigateToHome();
+      return;
+    }
+    await signOutAccount();
+    setShop(null);
+    setDemoMode(false);
+    navigateToHome();
+  };
+
+  // Route publique mobile QR client (/s/:shopCode) — zéro connexion requise
+  if (route.mode === 'sender') {
+    return (
+      <CustomerSenderPage
+        shopCode={route.shopCode}
+        onBack={navigateToHome}
+      />
+    );
+  }
+
+  if (!authReady || shopLoading) {
+    return (
+      <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
+        <div className="text-center space-y-2">
+          <p className="font-display text-xl font-bold text-slate-900">FasoPrint</p>
+          <p className="text-sm text-slate-500">Chargement de votre espace...</p>
+        </div>
+      </div>
+    );
+  }
+
+  // Console d'administration des abonnements & codes d'accès (/admin) protégée par PIN
+  if (route.mode === 'admin') {
+    if (!adminUnlocked) {
+      return (
+        <AdminPinModal
+          isStandalone
+          onSuccess={handleAdminPinSuccess}
+          onCancel={navigateToHome}
+        />
+      );
+    }
+    const isAdminUser = Boolean(user && user.email === PLATFORM_ADMIN_EMAIL);
+    return (
+      <AdminDashboard
+        user={isAdminUser ? user : null}
+        isDemo={!isAdminUser}
+        onBack={navigateToHome}
+        onLock={handleAdminLock}
+      />
+    );
+  }
+
+  if (user && shop) {
+    return (
+      <>
+        <Dashboard
+          user={user}
+          shop={shop}
+          isDemo={false}
+          onShopUpdated={setShop}
+          onSignOut={handleSignOut}
+          onSignInFromDemo={handleSignIn}
+          onOpenAdmin={requestAdminAccess}
+        />
+        {pinModalOpen && (
+          <AdminPinModal
+            onSuccess={handleAdminPinSuccess}
+            onCancel={() => setPinModalOpen(false)}
+          />
+        )}
+      </>
+    );
+  }
+
+  if (demoMode) {
+    return (
+      <>
+        <Dashboard
+          user={null}
+          shop={demoShop}
+          isDemo
+          onShopUpdated={setDemoShop}
+          onSignOut={handleSignOut}
+          onSignInFromDemo={handleSignIn}
+          onOpenAdmin={requestAdminAccess}
+        />
+        {pinModalOpen && (
+          <AdminPinModal
+            onSuccess={handleAdminPinSuccess}
+            onCancel={() => setPinModalOpen(false)}
+          />
+        )}
+      </>
+    );
+  }
+
+  return (
+    <>
+      <LandingPage
+        onSignIn={handleSignIn}
+        onEnterDemo={() => setDemoMode(true)}
+        onOpenCustomerDemo={() => navigateToSender(DEMO_SHOP.shopCode)}
+        onOpenAdmin={requestAdminAccess}
+        authLoading={authLoading}
+        authError={authError}
+      />
+      {pinModalOpen && (
+        <AdminPinModal
+          onSuccess={handleAdminPinSuccess}
+          onCancel={() => setPinModalOpen(false)}
+        />
+      )}
+    </>
+  );
+}
+
+export default function App() {
+  return (
+    <ErrorBoundary>
+      <FasoPrintApp />
+      <OfflineIndicator />
+    </ErrorBoundary>
+  );
+}

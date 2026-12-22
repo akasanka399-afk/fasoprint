@@ -1,0 +1,478 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // ---------- Global Primitives ----------
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidShopCode(code) {
+      return code is string
+        && code.size() >= 4
+        && code.size() <= 24
+        && code.matches('^[A-Z0-9\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isPlatformAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'akasanka399@gmail.com';
+    }
+
+    function isValidPrice(val) {
+      return (val is int || val is float) && val >= 0 && val <= 1000000;
+    }
+
+    // ---------- Validation Blueprints ----------
+    function isValidShop(data) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.shopCode is string
+        && isValidShopCode(data.shopCode)
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 80
+        && data.city is string
+        && data.city.size() >= 2
+        && data.city.size() <= 60
+        && data.district is string
+        && data.district.size() >= 2
+        && data.district.size() <= 80
+        && data.pin is string
+        && data.pin.size() == 6
+        && data.pin.matches('^[0-9]{6}$')
+        && data.phoneDisplay is string
+        && data.phoneDisplay.size() <= 24
+        && data.autoDeleteAfterPrint is bool
+        && isValidPrice(data.bwA4Price)
+        && isValidPrice(data.colorA4Price)
+        && isValidPrice(data.bwA3Price)
+        && isValidPrice(data.colorA3Price)
+        && isValidPrice(data.idPhotoPrice)
+        && isValidPrice(data.laminationPrice)
+        && isValidPrice(data.bindingPrice)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPublicShop(data) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.shopId is string
+        && isValidId(data.shopId)
+        && data.shopCode is string
+        && isValidShopCode(data.shopCode)
+        && data.name is string
+        && data.name.size() >= 2
+        && data.name.size() <= 80
+        && data.city is string
+        && data.city.size() >= 2
+        && data.city.size() <= 60
+        && data.district is string
+        && data.district.size() >= 2
+        && data.district.size() <= 80
+        && data.pin is string
+        && data.pin.size() == 6
+        && data.pin.matches('^[0-9]{6}$')
+        && isValidPrice(data.bwA4Price)
+        && isValidPrice(data.colorA4Price)
+        && isValidPrice(data.bwA3Price)
+        && isValidPrice(data.colorA3Price)
+        && isValidPrice(data.idPhotoPrice)
+        && isValidPrice(data.laminationPrice)
+        && isValidPrice(data.bindingPrice)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrintRecord(data, shopId) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.ownerId == request.auth.uid
+        && data.shopId is string
+        && data.shopId == shopId
+        && data.jobCode is string
+        && data.jobCode.size() >= 3
+        && data.jobCode.size() <= 16
+        && data.jobCode.matches('^[A-Z0-9\\-#]+$')
+        && data.customerName is string
+        && data.customerName.size() >= 1
+        && data.customerName.size() <= 60
+        && (data.fileCount is int || data.fileCount is float)
+        && data.fileCount >= 1
+        && data.fileCount <= 50
+        && data.fileNamesSummary is string
+        && data.fileNamesSummary.size() >= 1
+        && data.fileNamesSummary.size() <= 200
+        && (data.copies is int || data.copies is float)
+        && data.copies >= 1
+        && data.copies <= 500
+        && data.colorMode in ['bw', 'color']
+        && data.paperFormat in ['A4', 'A3', 'ID']
+        && data.sides in ['single', 'duplex']
+        && data.finishing in ['none', 'lamination', 'binding']
+        && isValidPrice(data.amountFcfa)
+        && data.status in ['printed', 'cancelled']
+        && data.paymentMethod in ['cash', 'orange_money', 'moov_money', 'wave', 'unpaid']
+        && data.source in ['qr', 'counter']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessCodeString(code) {
+      return code is string
+        && code.size() >= 12
+        && code.size() <= 24
+        && code.matches('^FP-[A-Z]{3}-[A-Z0-9]{4}-[A-Z0-9]{4}$');
+    }
+
+    function isValidSubscription(data) {
+      return data.ownerId is string
+        && isValidId(data.ownerId)
+        && data.shopId is string
+        && isValidId(data.shopId)
+        && data.shopCode is string
+        && isValidShopCode(data.shopCode)
+        && data.shopName is string
+        && data.shopName.size() >= 2
+        && data.shopName.size() <= 80
+        && data.city is string
+        && data.city.size() >= 2
+        && data.city.size() <= 60
+        && data.district is string
+        && data.district.size() >= 2
+        && data.district.size() <= 80
+        && data.plan in ['essential', 'pro', 'network']
+        && data.status in ['active', 'trial', 'expired', 'suspended']
+        && isValidPrice(data.monthlyPriceFcfa)
+        && data.paymentMethod in ['cash', 'orange_money', 'moov_money', 'wave', 'free']
+        && data.lastCodeUsed is string
+        && data.lastCodeUsed.size() <= 32
+        && data.expiresAt is timestamp
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAccessCode(data) {
+      return data.code is string
+        && isValidAccessCodeString(data.code)
+        && data.plan in ['essential', 'pro', 'network']
+        && (data.durationDays is int || data.durationDays is float)
+        && data.durationDays >= 1
+        && data.durationDays <= 730
+        && isValidPrice(data.priceFcfa)
+        && data.status in ['available', 'used', 'revoked']
+        && data.paymentMethod in ['cash', 'orange_money', 'moov_money', 'wave', 'free']
+        && data.note is string
+        && data.note.size() <= 120
+        && data.createdBy is string
+        && isValidId(data.createdBy)
+        && data.redeemedByShopId is string
+        && data.redeemedByShopId.size() <= 128
+        && data.redeemedByShopName is string
+        && data.redeemedByShopName.size() <= 80
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function shopOwnedByRequester(shopId) {
+      return get(/databases/$(database)/documents/shops/$(shopId)).data.ownerId == request.auth.uid;
+    }
+
+    // ---------- /shops/{shopId} ----------
+    match /shops/{shopId} {
+      allow get: if isVerifiedUser()
+        && isValidId(shopId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(shopId)
+        && isValidShop(incoming())
+        && incoming().keys().hasAll([
+          'ownerId', 'shopCode', 'name', 'city', 'district', 'pin',
+          'phoneDisplay', 'autoDeleteAfterPrint',
+          'bwA4Price', 'colorA4Price', 'bwA3Price', 'colorA3Price',
+          'idPhotoPrice', 'laminationPrice', 'bindingPrice',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'shopCode', 'name', 'city', 'district', 'pin',
+          'phoneDisplay', 'autoDeleteAfterPrint',
+          'bwA4Price', 'colorA4Price', 'bwA3Price', 'colorA3Price',
+          'idPhotoPrice', 'laminationPrice', 'bindingPrice',
+          'createdAt', 'updatedAt'
+        ])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(shopId)
+        && isValidShop(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().shopCode == existing().shopCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'city', 'district', 'pin', 'phoneDisplay',
+            'autoDeleteAfterPrint',
+            'bwA4Price', 'colorA4Price', 'bwA3Price', 'colorA3Price',
+            'idPhotoPrice', 'laminationPrice', 'bindingPrice',
+            'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(shopId)
+        && existing().ownerId == request.auth.uid;
+
+      // ---------- /shops/{shopId}/records/{recordId} ----------
+      match /records/{recordId} {
+        allow get: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(recordId)
+          && existing().ownerId == request.auth.uid;
+
+        allow list: if isVerifiedUser()
+          && existing().ownerId == request.auth.uid;
+
+        allow create: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(recordId)
+          && isValidPrintRecord(incoming(), shopId)
+          && incoming().keys().hasAll([
+            'ownerId', 'shopId', 'jobCode', 'customerName', 'fileCount',
+            'fileNamesSummary', 'copies', 'colorMode', 'paperFormat',
+            'sides', 'finishing', 'amountFcfa', 'status', 'paymentMethod',
+            'source', 'createdAt', 'updatedAt'
+          ])
+          && incoming().keys().hasOnly([
+            'ownerId', 'shopId', 'jobCode', 'customerName', 'fileCount',
+            'fileNamesSummary', 'copies', 'colorMode', 'paperFormat',
+            'sides', 'finishing', 'amountFcfa', 'status', 'paymentMethod',
+            'source', 'createdAt', 'updatedAt'
+          ])
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && shopOwnedByRequester(shopId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(recordId)
+          && isValidPrintRecord(incoming(), shopId)
+          && existing().ownerId == request.auth.uid
+          && existing().status != 'cancelled'
+          && incoming().ownerId == existing().ownerId
+          && incoming().shopId == existing().shopId
+          && incoming().jobCode == existing().jobCode
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && shopOwnedByRequester(shopId)
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'paymentMethod', 'updatedAt'
+            ])
+          );
+
+        allow delete: if isVerifiedUser()
+          && isValidId(shopId)
+          && isValidId(recordId)
+          && existing().ownerId == request.auth.uid;
+      }
+    }
+
+    // ---------- /publicShops/{shopCode} ----------
+    match /publicShops/{shopCode} {
+      // Non-PII public card lookup for customers scanning QR code
+      allow get: if isValidShopCode(shopCode);
+
+      // List strictly scoped to the owner to prevent scraping
+      allow list: if isVerifiedUser()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidShopCode(shopCode)
+        && isValidPublicShop(incoming())
+        && incoming().shopCode == shopCode
+        && incoming().keys().hasAll([
+          'ownerId', 'shopId', 'shopCode', 'name', 'city', 'district', 'pin',
+          'bwA4Price', 'colorA4Price', 'bwA3Price', 'colorA3Price',
+          'idPhotoPrice', 'laminationPrice', 'bindingPrice', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'shopId', 'shopCode', 'name', 'city', 'district', 'pin',
+          'bwA4Price', 'colorA4Price', 'bwA3Price', 'colorA3Price',
+          'idPhotoPrice', 'laminationPrice', 'bindingPrice', 'updatedAt'
+        ])
+        && incoming().updatedAt == request.time
+        && shopOwnedByRequester(incoming().shopId);
+
+      allow update: if isVerifiedUser()
+        && isValidShopCode(shopCode)
+        && isValidPublicShop(incoming())
+        && existing().ownerId == request.auth.uid
+        && incoming().ownerId == existing().ownerId
+        && incoming().shopId == existing().shopId
+        && incoming().shopCode == existing().shopCode
+        && incoming().updatedAt == request.time
+        && shopOwnedByRequester(existing().shopId)
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'name', 'city', 'district', 'pin',
+            'bwA4Price', 'colorA4Price', 'bwA3Price', 'colorA3Price',
+            'idPhotoPrice', 'laminationPrice', 'bindingPrice', 'updatedAt'
+          ])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidShopCode(shopCode)
+        && existing().ownerId == request.auth.uid;
+    }
+
+    // ---------- /subscriptions/{subId} ----------
+    match /subscriptions/{subId} {
+      allow get: if isVerifiedUser()
+        && isValidId(subId)
+        && (isPlatformAdmin() || (resource != null && existing().ownerId == request.auth.uid));
+
+      allow list: if isVerifiedUser()
+        && (isPlatformAdmin() || existing().ownerId == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(subId)
+        && isValidSubscription(incoming())
+        && (isPlatformAdmin() || (
+          incoming().ownerId == request.auth.uid
+          && incoming().plan == 'essential'
+          && incoming().status == 'trial'
+          && incoming().monthlyPriceFcfa == 0
+          && incoming().paymentMethod == 'free'
+          && incoming().lastCodeUsed == ''
+          && shopOwnedByRequester(incoming().shopId)
+        ))
+        && incoming().keys().hasAll([
+          'ownerId', 'shopId', 'shopCode', 'shopName', 'city', 'district',
+          'plan', 'status', 'monthlyPriceFcfa', 'paymentMethod',
+          'lastCodeUsed', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'ownerId', 'shopId', 'shopCode', 'shopName', 'city', 'district',
+          'plan', 'status', 'monthlyPriceFcfa', 'paymentMethod',
+          'lastCodeUsed', 'expiresAt', 'createdAt', 'updatedAt'
+        ])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(subId)
+        && isValidSubscription(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().shopId == existing().shopId
+        && incoming().shopCode == existing().shopCode
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'shopName', 'city', 'district', 'plan', 'status',
+            'monthlyPriceFcfa', 'paymentMethod', 'lastCodeUsed',
+            'expiresAt', 'updatedAt'
+          ])) ||
+          (existing().ownerId == request.auth.uid
+            && isValidAccessCodeString(incoming().lastCodeUsed)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'plan', 'status', 'monthlyPriceFcfa', 'paymentMethod',
+              'lastCodeUsed', 'expiresAt', 'updatedAt'
+            ])
+            && exists(/databases/$(database)/documents/accessCodes/$(incoming().lastCodeUsed))
+            && get(/databases/$(database)/documents/accessCodes/$(incoming().lastCodeUsed)).data.status == 'available'
+            && get(/databases/$(database)/documents/accessCodes/$(incoming().lastCodeUsed)).data.plan == incoming().plan
+            && getAfter(/databases/$(database)/documents/accessCodes/$(incoming().lastCodeUsed)).data.status == 'used')
+        );
+
+      allow delete: if isPlatformAdmin() && isValidId(subId);
+    }
+
+    // ---------- /accessCodes/{codeId} ----------
+    match /accessCodes/{codeId} {
+      // Un gérant vérifié peut consulter un code exact pour l'activer, mais seul l'admin peut lister
+      allow get: if isVerifiedUser()
+        && isValidAccessCodeString(codeId);
+
+      allow list: if isPlatformAdmin();
+
+      allow create: if isPlatformAdmin()
+        && isValidAccessCodeString(codeId)
+        && isValidAccessCode(incoming())
+        && incoming().code == codeId
+        && incoming().createdBy == request.auth.uid
+        && incoming().status == 'available'
+        && incoming().keys().hasAll([
+          'code', 'plan', 'durationDays', 'priceFcfa', 'status',
+          'paymentMethod', 'note', 'createdBy', 'redeemedByShopId',
+          'redeemedByShopName', 'createdAt', 'updatedAt'
+        ])
+        && incoming().keys().hasOnly([
+          'code', 'plan', 'durationDays', 'priceFcfa', 'status',
+          'paymentMethod', 'note', 'createdBy', 'redeemedByShopId',
+          'redeemedByShopName', 'createdAt', 'updatedAt'
+        ])
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidAccessCodeString(codeId)
+        && isValidAccessCode(incoming())
+        && incoming().code == existing().code
+        && incoming().plan == existing().plan
+        && incoming().durationDays == existing().durationDays
+        && incoming().priceFcfa == existing().priceFcfa
+        && incoming().createdBy == existing().createdBy
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'paymentMethod', 'note', 'redeemedByShopId',
+            'redeemedByShopName', 'updatedAt'
+          ])) ||
+          (existing().status == 'available'
+            && incoming().status == 'used'
+            && isValidId(incoming().redeemedByShopId)
+            && shopOwnedByRequester(incoming().redeemedByShopId)
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'redeemedByShopId', 'redeemedByShopName', 'updatedAt'
+            ]))
+        );
+
+      allow delete: if isPlatformAdmin() && isValidAccessCodeString(codeId);
+    }
+  }
+}

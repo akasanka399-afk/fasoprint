@@ -1,0 +1,438 @@
+{
+  "entities": {
+    "Shop": {
+      "title": "Shop",
+      "description": "Private configuration and business profile of a public secretariat print shop in Burkina Faso.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Firebase Auth UID of the shop owner."
+        },
+        "shopCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$",
+          "description": "Unique uppercase code embedded in the QR URL."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Commercial name of the secretariat."
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60,
+          "description": "City in Burkina Faso (e.g., Ouagadougou, Bobo-Dioulasso)."
+        },
+        "district": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80,
+          "description": "Neighborhood or sector."
+        },
+        "pin": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$",
+          "description": "6-digit verification PIN displayed on the counter poster."
+        },
+        "phoneDisplay": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 24,
+          "description": "Optional public shop phone number for Mobile Money or contact."
+        },
+        "autoDeleteAfterPrint": {
+          "type": "boolean",
+          "description": "Automatically shred uploaded customer files after printing."
+        },
+        "bwA4Price": {
+          "type": "number",
+          "description": "Price in FCFA per black & white A4 page."
+        },
+        "colorA4Price": {
+          "type": "number",
+          "description": "Price in FCFA per color A4 page."
+        },
+        "bwA3Price": {
+          "type": "number",
+          "description": "Price in FCFA per black & white A3 page."
+        },
+        "colorA3Price": {
+          "type": "number",
+          "description": "Price in FCFA per color A3 page."
+        },
+        "idPhotoPrice": {
+          "type": "number",
+          "description": "Price in FCFA per ID photo sheet."
+        },
+        "laminationPrice": {
+          "type": "number",
+          "description": "Price in FCFA for optional A4 lamination."
+        },
+        "bindingPrice": {
+          "type": "number",
+          "description": "Price in FCFA for optional spiral binding."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when shop was created."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "shopCode",
+        "name",
+        "city",
+        "district",
+        "pin",
+        "phoneDisplay",
+        "autoDeleteAfterPrint",
+        "bwA4Price",
+        "colorA4Price",
+        "bwA3Price",
+        "colorA3Price",
+        "idPhotoPrice",
+        "laminationPrice",
+        "bindingPrice",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PublicShop": {
+      "title": "PublicShop",
+      "description": "Non-PII public card looked up by unauthenticated customers scanning a shop QR code.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "district": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "pin": {
+          "type": "string",
+          "minLength": 6,
+          "maxLength": 6,
+          "pattern": "^[0-9]{6}$"
+        },
+        "bwA4Price": { "type": "number" },
+        "colorA4Price": { "type": "number" },
+        "bwA3Price": { "type": "number" },
+        "colorA3Price": { "type": "number" },
+        "idPhotoPrice": { "type": "number" },
+        "laminationPrice": { "type": "number" },
+        "bindingPrice": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "shopId",
+        "shopCode",
+        "name",
+        "city",
+        "district",
+        "pin",
+        "bwA4Price",
+        "colorA4Price",
+        "bwA3Price",
+        "colorA3Price",
+        "idPhotoPrice",
+        "laminationPrice",
+        "bindingPrice",
+        "updatedAt"
+      ]
+    },
+    "PrintRecord": {
+      "title": "PrintRecord",
+      "description": "Metadata and payment receipt record for a print job (no raw file content).",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "jobCode": {
+          "type": "string",
+          "minLength": 3,
+          "maxLength": 16,
+          "pattern": "^[A-Z0-9\\-#]+$"
+        },
+        "customerName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60
+        },
+        "fileCount": { "type": "number" },
+        "fileNamesSummary": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200
+        },
+        "copies": { "type": "number" },
+        "colorMode": {
+          "type": "string",
+          "enum": ["bw", "color"]
+        },
+        "paperFormat": {
+          "type": "string",
+          "enum": ["A4", "A3", "ID"]
+        },
+        "sides": {
+          "type": "string",
+          "enum": ["single", "duplex"]
+        },
+        "finishing": {
+          "type": "string",
+          "enum": ["none", "lamination", "binding"]
+        },
+        "amountFcfa": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["printed", "cancelled"]
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "orange_money", "moov_money", "wave", "unpaid"]
+        },
+        "source": {
+          "type": "string",
+          "enum": ["qr", "counter"]
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "shopId",
+        "jobCode",
+        "customerName",
+        "fileCount",
+        "fileNamesSummary",
+        "copies",
+        "colorMode",
+        "paperFormat",
+        "sides",
+        "finishing",
+        "amountFcfa",
+        "status",
+        "paymentMethod",
+        "source",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "Subscription": {
+      "title": "Subscription",
+      "description": "SaaS subscription record for a secretariat tenant on FasoPrint.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "shopCode": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 24,
+          "pattern": "^[A-Z0-9\\-]+$"
+        },
+        "shopName": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "city": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 60
+        },
+        "district": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 80
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["essential", "pro", "network"]
+        },
+        "status": {
+          "type": "string",
+          "enum": ["active", "trial", "expired", "suspended"]
+        },
+        "monthlyPriceFcfa": { "type": "number" },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "orange_money", "moov_money", "wave", "free"]
+        },
+        "lastCodeUsed": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 32
+        },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "ownerId",
+        "shopId",
+        "shopCode",
+        "shopName",
+        "city",
+        "district",
+        "plan",
+        "status",
+        "monthlyPriceFcfa",
+        "paymentMethod",
+        "lastCodeUsed",
+        "expiresAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AccessCode": {
+      "title": "AccessCode",
+      "description": "Prepaid platform activation / access code issued by the FasoPrint administrator.",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string",
+          "minLength": 12,
+          "maxLength": 24,
+          "pattern": "^FP-[A-Z]{3}-[A-Z0-9]{4}-[A-Z0-9]{4}$"
+        },
+        "plan": {
+          "type": "string",
+          "enum": ["essential", "pro", "network"]
+        },
+        "durationDays": { "type": "number" },
+        "priceFcfa": { "type": "number" },
+        "status": {
+          "type": "string",
+          "enum": ["available", "used", "revoked"]
+        },
+        "paymentMethod": {
+          "type": "string",
+          "enum": ["cash", "orange_money", "moov_money", "wave", "free"]
+        },
+        "note": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 120
+        },
+        "createdBy": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "redeemedByShopId": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 128
+        },
+        "redeemedByShopName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80
+        },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": [
+        "code",
+        "plan",
+        "durationDays",
+        "priceFcfa",
+        "status",
+        "paymentMethod",
+        "note",
+        "createdBy",
+        "redeemedByShopId",
+        "redeemedByShopName",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/shops/{shopId}": {
+      "schema": { "$ref": "#/entities/Shop" },
+      "description": "Private shop configuration owned by a single verified secretariat manager."
+    },
+    "/shops/{shopId}/records/{recordId}": {
+      "schema": { "$ref": "#/entities/PrintRecord" },
+      "description": "Archived print job receipts and FCFA revenue ledger for a shop."
+    },
+    "/publicShops/{shopCode}": {
+      "schema": { "$ref": "#/entities/PublicShop" },
+      "description": "Non-PII public lookup document resolved when a customer scans the shop QR code."
+    },
+    "/subscriptions/{subId}": {
+      "schema": { "$ref": "#/entities/Subscription" },
+      "description": "SaaS subscription status and billing plan per secretariat tenant."
+    },
+    "/accessCodes/{codeId}": {
+      "schema": { "$ref": "#/entities/AccessCode" },
+      "description": "Prepaid activation and access codes generated by the platform administrator."
+    }
+  }
+}

@@ -1,0 +1,6 @@
+{
+  "name": "FasoPrint",
+  "description": "SaaS d'impression directe par QR code pour les secrétariats publics et cyber-imprimeries au Burkina Faso. Envoi sans clé USB ni WhatsApp, tarifs automatiques en FCFA et suivi de caisse Mobile Money.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
