@@ -2,7 +2,11 @@ import { useState } from 'react';
 import { Check, Copy, Download, ExternalLink, Printer } from 'lucide-react';
 import type { PublicShop } from '../types';
 import { formatFcfa } from '../lib/pricing';
-import { getPublicAppOrigin, getShopShareUrl, isPrivateDevOrigin } from '../lib/urls';
+import {
+  getStoredPublicOrigin,
+  isPrivateDevOrigin,
+  setStoredPublicOrigin,
+} from '../lib/urls';
 import { QrCodeCanvas } from './QrCodeCanvas';
 
 interface PosterPanelProps {
@@ -13,10 +17,21 @@ interface PosterPanelProps {
 export function PosterPanel({ shop, onOpenSenderPreview }: PosterPanelProps) {
   const [copied, setCopied] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
+  const [customOrigin, setCustomOrigin] = useState(() => getStoredPublicOrigin());
+  const [originDraft, setOriginDraft] = useState(() => getStoredPublicOrigin());
+  const [originSaved, setOriginSaved] = useState(false);
 
-  const shareUrl = getShopShareUrl(shop.shopCode);
-  const usingDevOrigin = isPrivateDevOrigin();
-  const publicDashboardUrl = getPublicAppOrigin();
+  const originBase = customOrigin || window.location.origin;
+  const shareUrl = `${originBase.replace(/\/+$/, '')}/s/${encodeURIComponent(shop.shopCode)}`;
+  const usingDevOrigin = isPrivateDevOrigin() && !customOrigin;
+
+  const handleSaveOrigin = () => {
+    const saved = setStoredPublicOrigin(originDraft);
+    setCustomOrigin(saved);
+    setOriginDraft(saved);
+    setOriginSaved(true);
+    window.setTimeout(() => setOriginSaved(false), 1800);
+  };
 
   const handleCopy = async () => {
     try {
@@ -71,18 +86,45 @@ export function PosterPanel({ shop, onOpenSenderPreview }: PosterPanelProps) {
               </button>
             </div>
             {usingDevOrigin && (
-              <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 leading-relaxed">
-                Ce QR code pointe vers l’adresse publique pour que les téléphones clients puissent l’ouvrir sans erreur d’accès. Pour recevoir leurs fichiers en direct sur ce poste, ouvrez aussi{' '}
-                <a
-                  href={publicDashboardUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="font-semibold underline hover:text-amber-900"
+              <div className="text-[11px] text-amber-800 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2.5 space-y-2 leading-relaxed">
+                <p>
+                  Vous êtes sur l’adresse privée de développement (<span className="font-mono">ais-dev</span>), inaccessible depuis un téléphone externe. <strong>Publiez</strong> l’application pour obtenir un lien public, puis ouvrez l’affiche depuis ce lien publié (ou collez-le ci-dessous).
+                </p>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="url"
+                    value={originDraft}
+                    onChange={(e) => setOriginDraft(e.target.value)}
+                    placeholder="https://votre-domaine-public.app"
+                    className="flex-1 min-w-0 h-8 px-2.5 text-[11px] font-mono bg-white border border-amber-300 rounded-md text-slate-800 focus:outline-none focus:border-[#1D4ED8]"
+                  />
+                  <button
+                    type="button"
+                    onClick={handleSaveOrigin}
+                    className="h-8 px-2.5 text-[11px] font-medium text-white bg-[#1D4ED8] rounded-md hover:bg-[#1E40AF] cursor-pointer whitespace-nowrap"
+                  >
+                    {originSaved ? 'Enregistré' : 'Appliquer'}
+                  </button>
+                </div>
+              </div>
+            )}
+            {customOrigin && (
+              <div className="flex items-center justify-between gap-2 text-[11px] text-slate-500">
+                <span className="truncate">
+                  Domaine QR : <strong className="font-mono text-slate-700">{customOrigin}</strong>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setStoredPublicOrigin('');
+                    setCustomOrigin('');
+                    setOriginDraft('');
+                  }}
+                  className="text-[#1D4ED8] hover:underline shrink-0 cursor-pointer"
                 >
-                  l’URL partagée
-                </a>
-                .
-              </p>
+                  Réinitialiser
+                </button>
+              </div>
             )}
           </div>
 
