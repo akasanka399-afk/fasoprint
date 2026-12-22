@@ -9,6 +9,8 @@ import {
   initializeFirestore,
   limit,
   orderBy,
+  persistentLocalCache,
+  persistentMultipleTabManager,
   query,
   serverTimestamp,
   setDoc,
@@ -34,7 +36,13 @@ import { generatePin, generateShopCode } from './pricing';
 const app = initializeApp(firebaseConfig);
 export const db = initializeFirestore(
   app,
-  { experimentalForceLongPolling: true },
+  {
+    experimentalAutoDetectLongPolling: true,
+    experimentalLongPollingOptions: { timeoutSeconds: 20 },
+    localCache: persistentLocalCache({
+      tabManager: persistentMultipleTabManager(),
+    }),
+  },
   firebaseConfig.firestoreDatabaseId
 );
 export const auth = getAuth(app);
@@ -93,11 +101,14 @@ export function handleFirestoreError(
 }
 
 async function testConnection() {
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return;
+  }
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
   } catch (error) {
     if (error instanceof Error && error.message.includes('the client is offline')) {
-      console.error('Veuillez vérifier votre configuration Firebase.');
+      console.warn('Connexion Firestore lente ou hors ligne — le cache local reste actif.');
     }
   }
 }
