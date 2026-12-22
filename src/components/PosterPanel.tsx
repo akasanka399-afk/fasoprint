@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Check, Copy, Download, ExternalLink, Printer } from 'lucide-react';
 import type { PublicShop } from '../types';
 import { formatFcfa } from '../lib/pricing';
+import { getPublicAppOrigin, getShopShareUrl, isPrivateDevOrigin } from '../lib/urls';
 import { QrCodeCanvas } from './QrCodeCanvas';
 
 interface PosterPanelProps {
@@ -13,7 +14,9 @@ export function PosterPanel({ shop, onOpenSenderPreview }: PosterPanelProps) {
   const [copied, setCopied] = useState(false);
   const [qrDataUrl, setQrDataUrl] = useState('');
 
-  const shareUrl = `${window.location.origin}/s/${shop.shopCode}`;
+  const shareUrl = getShopShareUrl(shop.shopCode);
+  const usingDevOrigin = isPrivateDevOrigin();
+  const publicDashboardUrl = getPublicAppOrigin();
 
   const handleCopy = async () => {
     try {
@@ -67,6 +70,20 @@ export function PosterPanel({ shop, onOpenSenderPreview }: PosterPanelProps) {
                 {copied ? 'Copié' : 'Copier'}
               </button>
             </div>
+            {usingDevOrigin && (
+              <p className="text-[11px] text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2 leading-relaxed">
+                Ce QR code pointe vers l’adresse publique pour que les téléphones clients puissent l’ouvrir sans erreur d’accès. Pour recevoir leurs fichiers en direct sur ce poste, ouvrez aussi{' '}
+                <a
+                  href={publicDashboardUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="font-semibold underline hover:text-amber-900"
+                >
+                  l’URL partagée
+                </a>
+                .
+              </p>
+            )}
           </div>
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">

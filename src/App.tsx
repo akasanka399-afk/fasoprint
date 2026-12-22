@@ -75,9 +75,17 @@ function FasoPrintApp() {
 
   useEffect(() => {
     try {
-      registerSW({ immediate: true });
+      registerSW({
+        immediate: false,
+        onNeedReload() {
+          // Eviter les rechargements forces dans l'apercu iframe
+        },
+        onRegisterError(err) {
+          console.warn('Service worker non enregistre:', err);
+        },
+      });
     } catch {
-      // Service worker ignoré si indisponible
+      // Service worker ignore si indisponible
     }
   }, []);
 

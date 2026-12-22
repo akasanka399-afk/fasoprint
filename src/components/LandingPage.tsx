@@ -11,6 +11,7 @@ import {
 import { DEMO_SHOP } from '../types';
 import { SUPPORT_PHONES, SUPPORT_PHONES_DISPLAY } from '../lib/plans';
 import { useTripleClick } from '../hooks/useTripleClick';
+import { getShopShareUrl } from '../lib/urls';
 import { QrCodeCanvas } from './QrCodeCanvas';
 import { PWAInstallButton } from './PWAInstallButton';
 import { HelpModal } from './HelpModal';
@@ -33,7 +34,7 @@ export function LandingPage({
   authError,
 }: LandingPageProps) {
   const [helpOpen, setHelpOpen] = useState(false);
-  const demoUrl = `${window.location.origin}/s/${DEMO_SHOP.shopCode}`;
+  const demoUrl = getShopShareUrl(DEMO_SHOP.shopCode);
   const handleBrandTripleClick = useTripleClick(onOpenAdmin);
 
   return (
