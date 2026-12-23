@@ -218,11 +218,41 @@ setInterval(() => {
   }
 }, 5 * 60 * 1000).unref();
 
+const ALLOWED_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
+const MIME_TO_EXT: Record<string, string> = {
+  'application/pdf': '.pdf',
+  'application/x-pdf': '.pdf',
+  'image/jpeg': '.jpg',
+  'image/jpg': '.jpg',
+  'image/pjpeg': '.jpg',
+  'image/png': '.png',
+  'image/x-png': '.png',
+  'image/webp': '.webp',
+  'image/heic': '.heic',
+  'image/heif': '.heif',
+};
+const EXT_TO_MIME: Record<string, string> = {
+  '.pdf': 'application/pdf',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+  '.png': 'image/png',
+  '.webp': 'image/webp',
+  '.heic': 'image/heic',
+  '.heif': 'image/heif',
+};
+
+function resolveSafeExt(originalname: string, mimetype: string): string | null {
+  const rawExt = path.extname(originalname || '').toLowerCase().slice(0, 8);
+  if (ALLOWED_EXTENSIONS.includes(rawExt)) return rawExt;
+  const normalizedMime = String(mimetype || '').toLowerCase().trim();
+  if (MIME_TO_EXT[normalizedMime]) return MIME_TO_EXT[normalizedMime];
+  return null;
+}
+
 const storage = multer.diskStorage({
   destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
   filename: (_req, file, cb) => {
-    const ext = path.extname(file.originalname || '').toLowerCase().slice(0, 8);
-    const safeExt = ['.pdf', '.jpg', '.jpeg', '.png', '.webp'].includes(ext) ? ext : '.bin';
+    const safeExt = resolveSafeExt(file.originalname, file.mimetype) || '.bin';
     cb(null, `${crypto.randomUUID()}${safeExt}`);
   },
 });
@@ -234,17 +264,21 @@ const upload = multer({
     files: 10,
   },
   fileFilter: (_req, file, cb) => {
-    const allowed = [
-      'application/pdf',
-      'image/jpeg',
-      'image/jpg',
-      'image/png',
-      'image/webp',
-    ];
-    if (allowed.includes(file.mimetype)) {
+    const normalizedMime = String(file.mimetype || '').toLowerCase().trim();
+    const rawExt = path.extname(file.originalname || '').toLowerCase().slice(0, 8);
+    const mimeAllowed = normalizedMime in MIME_TO_EXT;
+    const extFallbackAllowed =
+      (!normalizedMime || normalizedMime === 'application/octet-stream') &&
+      ALLOWED_EXTENSIONS.includes(rawExt);
+
+    if (mimeAllowed || extFallbackAllowed) {
       cb(null, true);
     } else {
-      cb(new Error('Format non supporté. Envoyez uniquement des PDF ou des images (JPG, PNG, WebP).'));
+      cb(
+        new Error(
+          'Format non supporté. Envoyez uniquement des PDF ou des photos (JPG, PNG, WebP, HEIC).'
+        )
+      );
     }
   },
 });
@@ -404,10 +438,16 @@ async function startServer() {
 
     const storedFiles: StoredFile[] = uploadedFiles.map((f) => {
       const id = crypto.randomUUID();
+      const safeExt = resolveSafeExt(f.originalname, f.mimetype) || '';
+      const normalizedMime =
+        EXT_TO_MIME[safeExt] ||
+        (f.mimetype && f.mimetype !== 'application/octet-stream'
+          ? f.mimetype
+          : 'application/octet-stream');
       const stored: StoredFile = {
         id,
-        originalName: path.basename(f.originalname || 'document').slice(0, 120),
-        mimeType: f.mimetype,
+        originalName: path.basename(f.originalname || `document${safeExt}`).slice(0, 120),
+        mimeType: normalizedMime,
         sizeBytes: f.size,
         diskPath: f.path,
         url: `/api/files/${id}`,
@@ -1460,12 +1500,24 @@ async function startServer() {
   // Gestion propre des erreurs multer et JSON
   app.use(
     (
-      err: Error,
+      err: Error & { code?: string },
       _req: express.Request,
       res: express.Response,
       _next: express.NextFunction
     ) => {
       if (err) {
+        if (err.code === 'LIMIT_FILE_SIZE') {
+          res.status(413).json({
+            error: 'Un fichier dépasse la taille maximale autorisée (20 Mo).',
+          });
+          return;
+        }
+        if (err.code === 'LIMIT_FILE_COUNT' || err.code === 'LIMIT_UNEXPECTED_FILE') {
+          res.status(400).json({
+            error: 'Vous pouvez envoyer jusqu’à 10 fichiers maximum par demande.',
+          });
+          return;
+        }
         res.status(400).json({ error: err.message || 'Erreur lors du transfert.' });
       }
     }

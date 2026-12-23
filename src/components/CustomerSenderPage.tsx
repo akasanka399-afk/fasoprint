@@ -36,7 +36,25 @@ interface SelectedFileItem {
   id: string;
   file: File;
   previewUrl: string | null;
+  previewBroken?: boolean;
 }
+
+const MAX_FILES = 10;
+const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024;
+const ALLOWED_EXT_REGEX = /\.(pdf|jpe?g|png|webp|heic|heif)$/i;
+const PREVIEWABLE_IMAGE_EXT_REGEX = /\.(jpe?g|png|webp)$/i;
+const ALLOWED_MIME_TYPES = new Set([
+  'application/pdf',
+  'application/x-pdf',
+  'image/jpeg',
+  'image/jpg',
+  'image/pjpeg',
+  'image/png',
+  'image/x-png',
+  'image/webp',
+  'image/heic',
+  'image/heif',
+]);
 
 export function CustomerSenderPage({
   shopCode,
@@ -50,6 +68,8 @@ export function CustomerSenderPage({
   const [shopError, setShopError] = useState<string | null>(null);
 
   const [selectedFiles, setSelectedFiles] = useState<SelectedFileItem[]>([]);
+  const selectedFilesRef = useRef<SelectedFileItem[]>([]);
+  selectedFilesRef.current = selectedFiles;
   const [copies, setCopies] = useState(1);
   const [colorMode, setColorMode] = useState<ColorMode>('bw');
   const [paperFormat, setPaperFormat] = useState<PaperFormat>('A4');
@@ -59,10 +79,12 @@ export function CustomerSenderPage({
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+  const [fileNotice, setFileNotice] = useState<string | null>(null);
   const [sentJob, setSentJob] = useState<LivePrintJob | null>(null);
 
   const cameraInputRef = useRef<HTMLInputElement>(null);
   const galleryInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     if (initialShop) {
@@ -116,29 +138,77 @@ export function CustomerSenderPage({
     };
   }, [shopCode, initialShop]);
 
-  // Nettoyer les object URLs à la destruction
+  // Nettoyer les object URLs uniquement à la destruction du composant (évite de casser les miniatures existantes lors de l'ajout d'un 2e fichier)
   useEffect(() => {
     return () => {
-      for (const item of selectedFiles) {
+      for (const item of selectedFilesRef.current) {
         if (item.previewUrl) URL.revokeObjectURL(item.previewUrl);
       }
     };
-  }, [selectedFiles]);
+  }, []);
 
   const handleFilesAdded = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     setSubmitError(null);
+    setFileNotice(null);
+
+    const remaining = Math.max(0, MAX_FILES - selectedFilesRef.current.length);
     const additions: SelectedFileItem[] = [];
+    let skippedFormat = 0;
+    let skippedSize = 0;
+    let skippedLimit = 0;
+
     for (const file of Array.from(fileList)) {
-      if (selectedFiles.length + additions.length >= 10) break;
-      const isImage = file.type.startsWith('image/');
+      if (additions.length >= remaining) {
+        skippedLimit += 1;
+        continue;
+      }
+      const mime = (file.type || '').toLowerCase().trim();
+      const name = file.name || '';
+      const validByMime = ALLOWED_MIME_TYPES.has(mime);
+      const validByExt =
+        (!mime || mime === 'application/octet-stream') && ALLOWED_EXT_REGEX.test(name);
+      if (!validByMime && !validByExt) {
+        skippedFormat += 1;
+        continue;
+      }
+      if (file.size > MAX_FILE_SIZE_BYTES) {
+        skippedSize += 1;
+        continue;
+      }
+
+      const isPreviewableImage =
+        (mime.startsWith('image/') && !mime.includes('heic') && !mime.includes('heif')) ||
+        (!mime && PREVIEWABLE_IMAGE_EXT_REGEX.test(name));
+
       additions.push({
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         file,
-        previewUrl: isImage ? URL.createObjectURL(file) : null,
+        previewUrl: isPreviewableImage ? URL.createObjectURL(file) : null,
       });
     }
-    setSelectedFiles((prev) => [...prev, ...additions]);
+
+    const notices: string[] = [];
+    if (skippedFormat > 0) {
+      notices.push(
+        `${skippedFormat} fichier(s) ignoré(s) : envoyez uniquement des photos (JPG, PNG, WebP, HEIC) ou des PDF.`
+      );
+    }
+    if (skippedSize > 0) {
+      notices.push(
+        `${skippedSize} fichier(s) ignoré(s) : taille maximale de 20 Mo par fichier.`
+      );
+    }
+    if (skippedLimit > 0) {
+      notices.push(`Limite atteinte : ${MAX_FILES} fichiers maximum par envoi.`);
+    }
+    if (notices.length > 0) {
+      setFileNotice(notices.join(' '));
+    }
+
+    if (additions.length > 0) {
+      setSelectedFiles((prev) => [...prev, ...additions]);
+    }
   };
 
   const handleRemoveFile = (id: string) => {
@@ -179,24 +249,48 @@ export function CustomerSenderPage({
       formData.append('finishing', finishing);
       formData.append('customerName', customerName.trim() || 'Client');
       formData.append('source', 'qr');
-      for (const item of selectedFiles) {
-        formData.append('files', item.file, item.file.name);
-      }
+      selectedFiles.forEach((item, idx) => {
+        const fallbackExt =
+          item.file.type === 'application/pdf'
+            ? '.pdf'
+            : item.file.type === 'image/png'
+              ? '.png'
+              : item.file.type === 'image/webp'
+                ? '.webp'
+                : item.file.type === 'image/heic'
+                  ? '.heic'
+                  : '.jpg';
+        const safeFileName = item.file.name?.trim() || `document-${idx + 1}${fallbackExt}`;
+        formData.append('files', item.file, safeFileName);
+      });
 
       const res = await fetch('/api/print-jobs', {
         method: 'POST',
         body: formData,
       });
-      const data = await res.json();
-      if (!res.ok) {
-        throw new Error(data.error || 'Échec de l’envoi des fichiers.');
+      const contentType = res.headers.get('content-type') || '';
+      const data = contentType.includes('application/json')
+        ? ((await res.json().catch(() => ({}))) as { job?: LivePrintJob; error?: string })
+        : {};
+      if (!res.ok || !data.job) {
+        if (data.error) throw new Error(data.error);
+        if (res.status === 413) {
+          throw new Error('Un fichier dépasse la taille maximale autorisée (20 Mo).');
+        }
+        if (res.status === 502 || res.status === 503 || res.status === 504) {
+          throw new Error('Serveur momentanément indisponible. Réessayez dans quelques secondes.');
+        }
+        throw new Error('Échec de l’envoi des fichiers. Réessayez.');
       }
-      setSentJob(data.job as LivePrintJob);
-      onJobSent?.(data.job as LivePrintJob);
+      setSentJob(data.job);
+      onJobSent?.(data.job);
     } catch (err) {
-      setSubmitError(
-        err instanceof Error ? err.message : 'Erreur réseau lors de l’envoi.'
-      );
+      const msg = err instanceof Error ? err.message : '';
+      if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+        setSubmitError('Connexion interrompue pendant l’envoi. Vérifiez votre réseau et réessayez.');
+      } else {
+        setSubmitError(msg || 'Erreur réseau lors de l’envoi.');
+      }
     } finally {
       setSubmitting(false);
     }
@@ -214,6 +308,7 @@ export function CustomerSenderPage({
     setFinishing('none');
     setSentJob(null);
     setSubmitError(null);
+    setFileNotice(null);
   };
 
   if (loadingShop) {
@@ -368,90 +463,149 @@ export function CustomerSenderPage({
               </div>
 
               <input
+                id="fp-camera-input"
                 ref={cameraInputRef}
                 type="file"
                 accept="image/*"
                 capture="environment"
-                className="hidden"
+                className="sr-only"
                 onChange={(e) => {
                   handleFilesAdded(e.target.files);
                   e.target.value = '';
                 }}
               />
               <input
+                id="fp-gallery-input"
                 ref={galleryInputRef}
                 type="file"
-                accept="image/*,application/pdf"
+                accept="image/*,.heic,.heif"
                 multiple
-                className="hidden"
+                className="sr-only"
+                onChange={(e) => {
+                  handleFilesAdded(e.target.files);
+                  e.target.value = '';
+                }}
+              />
+              <input
+                id="fp-pdf-input"
+                ref={pdfInputRef}
+                type="file"
+                accept="application/pdf,.pdf"
+                multiple
+                className="sr-only"
                 onChange={(e) => {
                   handleFilesAdded(e.target.files);
                   e.target.value = '';
                 }}
               />
 
-              <div className="grid grid-cols-2 gap-3">
-                <button
-                  type="button"
-                  onClick={() => cameraInputRef.current?.click()}
-                  className="min-h-[84px] rounded-xl bg-[#1D4ED8] text-white flex flex-col items-center justify-center gap-1.5 px-3 py-4 hover:bg-[#1E40AF] active:scale-[0.99] transition-all cursor-pointer"
+              <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
+                <label
+                  htmlFor="fp-camera-input"
+                  className="min-h-[86px] rounded-xl bg-[#1D4ED8] text-white flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center hover:bg-[#1E40AF] active:scale-[0.99] transition-all cursor-pointer touch-manipulation select-none"
                 >
-                  <Camera className="w-6 h-6" />
-                  <span className="text-sm font-medium">Prendre une photo</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => galleryInputRef.current?.click()}
-                  className="min-h-[84px] rounded-xl bg-white border border-slate-200 text-slate-900 flex flex-col items-center justify-center gap-1.5 px-3 py-4 hover:bg-slate-50 active:scale-[0.99] transition-all cursor-pointer"
+                  <Camera className="w-6 h-6 shrink-0" />
+                  <span className="text-xs sm:text-sm font-medium leading-tight">
+                    Prendre photo
+                  </span>
+                </label>
+                <label
+                  htmlFor="fp-gallery-input"
+                  className="min-h-[86px] rounded-xl bg-white border border-slate-200 text-slate-900 flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center hover:bg-slate-50 active:scale-[0.99] transition-all cursor-pointer touch-manipulation select-none"
                 >
-                  <ImagePlus className="w-6 h-6 text-[#1D4ED8]" />
-                  <span className="text-sm font-medium">Galerie ou PDF</span>
-                </button>
+                  <ImagePlus className="w-6 h-6 text-[#1D4ED8] shrink-0" />
+                  <span className="text-xs sm:text-sm font-medium leading-tight">
+                    Galerie photos
+                  </span>
+                </label>
+                <label
+                  htmlFor="fp-pdf-input"
+                  className="min-h-[86px] rounded-xl bg-white border border-slate-200 text-slate-900 flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center hover:bg-slate-50 active:scale-[0.99] transition-all cursor-pointer touch-manipulation select-none"
+                >
+                  <FileText className="w-6 h-6 text-[#1D4ED8] shrink-0" />
+                  <span className="text-xs sm:text-sm font-medium leading-tight">
+                    Fichier PDF
+                  </span>
+                </label>
               </div>
+
+              <p className="text-[11px] text-slate-500">
+                Formats acceptés : JPG, PNG, WebP, HEIC et PDF · jusqu’à 10 fichiers (20 Mo max par fichier).
+              </p>
+
+              {fileNotice && (
+                <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
+                  {fileNotice}
+                </div>
+              )}
 
               {selectedFiles.length > 0 && (
                 <div className="flex flex-wrap gap-3 pt-1">
-                  {selectedFiles.map((item) => (
-                    <div
-                      key={item.id}
-                      className="relative w-24 h-24 rounded-xl bg-white border border-slate-200 overflow-hidden flex flex-col items-center justify-center p-2"
-                    >
-                      {item.previewUrl ? (
-                        <img
-                          src={item.previewUrl}
-                          alt={item.file.name}
-                          className="absolute inset-0 w-full h-full object-cover"
-                        />
-                      ) : (
-                        <div className="text-center">
-                          <FileText className="w-7 h-7 text-[#1D4ED8] mx-auto" />
-                          <p className="mt-1 text-[10px] text-slate-600 line-clamp-2 break-all leading-tight">
-                            {item.file.name}
-                          </p>
-                        </div>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => handleRemoveFile(item.id)}
-                        className="absolute top-1 right-1 w-6 h-6 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-slate-900 cursor-pointer"
-                        aria-label={`Retirer ${item.file.name}`}
+                  {selectedFiles.map((item) => {
+                    const isPdf =
+                      item.file.type === 'application/pdf' ||
+                      /\.pdf$/i.test(item.file.name || '');
+                    return (
+                      <div
+                        key={item.id}
+                        className="relative w-24 h-24 rounded-xl bg-white border border-slate-200 overflow-hidden flex flex-col items-center justify-center p-2"
                       >
-                        <X className="w-3.5 h-3.5" />
-                      </button>
-                      <span className="absolute bottom-1 left-1 right-1 px-1 py-0.5 rounded bg-black/60 text-white text-[9px] font-mono truncate text-center tabular-nums">
-                        {formatFileSize(item.file.size)}
-                      </span>
-                    </div>
-                  ))}
-                  {selectedFiles.length < 10 && (
-                    <button
-                      type="button"
-                      onClick={() => galleryInputRef.current?.click()}
-                      className="w-24 h-24 rounded-xl border border-dashed border-slate-300 bg-white text-slate-500 flex flex-col items-center justify-center gap-1 hover:border-[#1D4ED8] hover:text-[#1D4ED8] transition-colors cursor-pointer"
+                        {item.previewUrl && !item.previewBroken ? (
+                          <img
+                            src={item.previewUrl}
+                            alt={item.file.name}
+                            onError={() =>
+                              setSelectedFiles((prev) =>
+                                prev.map((f) =>
+                                  f.id === item.id ? { ...f, previewBroken: true } : f
+                                )
+                              )
+                            }
+                            className="absolute inset-0 w-full h-full object-cover"
+                          />
+                        ) : (
+                          <div className="text-center">
+                            {isPdf ? (
+                              <FileText className="w-7 h-7 text-[#1D4ED8] mx-auto" />
+                            ) : (
+                              <ImagePlus className="w-7 h-7 text-[#1D4ED8] mx-auto" />
+                            )}
+                            <p className="mt-1 text-[10px] text-slate-600 line-clamp-2 break-all leading-tight">
+                              {item.file.name}
+                            </p>
+                          </div>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveFile(item.id)}
+                          className="absolute top-1 right-1 w-6 h-6 rounded-full bg-slate-900/80 text-white flex items-center justify-center hover:bg-slate-900 cursor-pointer"
+                          aria-label={`Retirer ${item.file.name}`}
+                        >
+                          <X className="w-3.5 h-3.5" />
+                        </button>
+                        <span className="absolute bottom-1 left-1 right-1 px-1 py-0.5 rounded bg-black/60 text-white text-[9px] font-mono truncate text-center tabular-nums">
+                          {formatFileSize(item.file.size)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                  {selectedFiles.length < MAX_FILES && (
+                    <label
+                      htmlFor="fp-gallery-input"
+                      className="w-24 h-24 rounded-xl border border-dashed border-slate-300 bg-white text-slate-500 flex flex-col items-center justify-center gap-1 hover:border-[#1D4ED8] hover:text-[#1D4ED8] transition-colors cursor-pointer select-none"
                     >
                       <Plus className="w-5 h-5" />
-                      <span className="text-[11px] font-medium">Ajouter</span>
-                    </button>
+                      <span className="text-[11px] font-medium">Photo</span>
+                    </label>
+                  )}
+                  {selectedFiles.length < MAX_FILES && (
+                    <label
+                      htmlFor="fp-pdf-input"
+                      className="w-24 h-24 rounded-xl border border-dashed border-slate-300 bg-white text-slate-500 flex flex-col items-center justify-center gap-1 hover:border-[#1D4ED8] hover:text-[#1D4ED8] transition-colors cursor-pointer select-none"
+                    >
+                      <FileText className="w-5 h-5" />
+                      <span className="text-[11px] font-medium">PDF</span>
+                    </label>
                   )}
                 </div>
               )}

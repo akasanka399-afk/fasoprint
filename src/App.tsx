@@ -121,7 +121,12 @@ function FasoPrintApp() {
           ? String((err as { code?: unknown }).code || '')
           : '';
       if (code === 'auth/unauthorized-domain') {
-        setAuthError('Ce domaine n’est pas autorisé pour la connexion Google.');
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
+        setAuthError(
+          host
+            ? `Ce domaine (${host}) n’est pas encore autorisé pour la connexion Google. Ajoutez ce nom exact dans Firebase > Authentication > Settings > Authorized domains, ou utilisez « Entrer avec un code ».`
+            : 'Ce domaine n’est pas autorisé pour la connexion Google.'
+        );
       } else if (code && code !== 'auth/popup-closed-by-user') {
         setAuthError('La connexion Google n’a pas pu aboutir. Réessayez.');
       }
@@ -219,8 +224,11 @@ function FasoPrintApp() {
       if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
         setAuthError('Connexion annulée.');
       } else if (code === 'auth/unauthorized-domain') {
+        const host = typeof window !== 'undefined' ? window.location.hostname : '';
         setAuthError(
-          'Ce domaine n’est pas encore autorisé pour la connexion Google. Ouvrez l’app depuis le lien principal ou contactez l’administrateur.'
+          host
+            ? `Ce domaine (${host}) n’est pas encore autorisé pour la connexion Google. Ajoutez ce nom exact dans Firebase > Authentication > Settings > Authorized domains, ou utilisez « Entrer avec un code ».`
+            : 'Ce domaine n’est pas encore autorisé pour la connexion Google. Ouvrez l’app depuis le lien principal ou contactez l’administrateur.'
         );
       } else if (code === 'auth/network-request-failed') {
         setAuthError('Connexion internet interrompue. Vérifiez votre réseau et réessayez.');
