@@ -9,9 +9,38 @@ import type {
 import { authFetch } from './firebase';
 
 async function parseJsonOrThrow<T>(res: Response): Promise<T> {
-  const data = (await res.json().catch(() => ({}))) as T & { error?: string };
+  const contentType = res.headers.get('content-type') || '';
+  const isJson = contentType.includes('application/json');
+  const data = isJson
+    ? ((await res.json().catch(() => ({}))) as T & { error?: string })
+    : ({} as T & { error?: string });
+
   if (!res.ok) {
-    throw new Error(data.error || 'Erreur lors de la communication avec le serveur.');
+    if (data.error) {
+      throw new Error(data.error);
+    }
+    if (res.status === 502 || res.status === 503 || res.status === 504) {
+      throw new Error(
+        'Le serveur est en cours de redémarrage. Patientez quelques secondes et réessayez.'
+      );
+    }
+    if (res.status === 404 || res.status === 405) {
+      throw new Error(
+        'Cette fonction n’est pas encore active sur cette version. Rechargez ou republiez l’application.'
+      );
+    }
+    if (res.status === 401 || res.status === 403) {
+      throw new Error(
+        'Accès refusé par le serveur. Vérifiez votre connexion puis réessayez.'
+      );
+    }
+    throw new Error(`Erreur serveur (${res.status}). Réessayez dans un instant.`);
+  }
+
+  if (!isJson) {
+    throw new Error(
+      'Réponse inattendue du serveur. Rechargez l’application puis réessayez.'
+    );
   }
   return data;
 }

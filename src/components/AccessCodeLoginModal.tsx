@@ -36,11 +36,12 @@ export function AccessCodeLoginModal({ onSuccess, onClose }: AccessCodeLoginModa
       });
       onSuccess(result);
     } catch (err) {
-      setError(
-        err instanceof Error
-          ? err.message
-          : 'Impossible de valider ce code pour le moment.'
-      );
+      const msg = err instanceof Error ? err.message : '';
+      if (/failed to fetch|networkerror|load failed/i.test(msg)) {
+        setError('Connexion au serveur impossible. Vérifiez votre réseau et réessayez.');
+      } else {
+        setError(msg || 'Impossible de valider ce code pour le moment.');
+      }
     } finally {
       setLoading(false);
     }

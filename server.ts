@@ -1452,7 +1452,12 @@ async function startServer() {
     }
   );
 
-  // Gestion propre des erreurs multer
+  // Fallback JSON pour toute route /api/* inconnue (évite les réponses HTML)
+  app.all('/api/*', (_req, res) => {
+    res.status(404).json({ error: 'Service API introuvable.' });
+  });
+
+  // Gestion propre des erreurs multer et JSON
   app.use(
     (
       err: Error,
