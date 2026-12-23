@@ -1,4 +1,4 @@
-import type { PaymentMethod, PrintRecord, Shop } from '../types';
+import type { PaymentMethod, PosCategory, PosSale, PrintRecord, Shop } from '../types';
 import type {
   AccessCode,
   PlatformSubscription,
@@ -201,4 +201,38 @@ export async function sqlSetAccessCodeStatusAdmin(
   );
   const data = await parseJsonOrThrow<{ code: AccessCode }>(res);
   return data.code;
+}
+
+export async function sqlFetchPosSales(
+  limit = 200,
+  offset = 0
+): Promise<{ total: number; sales: PosSale[] }> {
+  const res = await authFetch(
+    `/api/sql/pos-sales?limit=${encodeURIComponent(limit)}&offset=${encodeURIComponent(offset)}`
+  );
+  return parseJsonOrThrow<{ total: number; sales: PosSale[] }>(res);
+}
+
+export async function sqlCreatePosSales(
+  paymentMethod: PaymentMethod,
+  items: {
+    category: PosCategory;
+    label: string;
+    quantity: number;
+    unitPriceFcfa: number;
+  }[]
+): Promise<PosSale[]> {
+  const res = await authFetch('/api/sql/pos-sales', {
+    method: 'POST',
+    body: JSON.stringify({ paymentMethod, items }),
+  });
+  const data = await parseJsonOrThrow<{ sales: PosSale[] }>(res);
+  return data.sales;
+}
+
+export async function sqlDeletePosSale(saleId: string): Promise<void> {
+  const res = await authFetch(`/api/sql/pos-sales/${encodeURIComponent(saleId)}`, {
+    method: 'DELETE',
+  });
+  await parseJsonOrThrow<{ ok: boolean }>(res);
 }

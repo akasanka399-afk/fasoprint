@@ -163,3 +163,34 @@ export const STATUS_LABELS: Record<JobStatus, string> = {
   printed: 'Imprimé',
   cancelled: 'Annulé',
 };
+
+export type PosCategory =
+  | 'photocopie'
+  | 'article'
+  | 'plastification'
+  | 'reliure'
+  | 'saisie'
+  | 'autre';
+
+export interface PosSale {
+  id: string;
+  ownerId: string;
+  shopId: string;
+  ticketCode: string;
+  category: PosCategory;
+  label: string;
+  quantity: number;
+  unitPriceFcfa: number;
+  totalFcfa: number;
+  paymentMethod: PaymentMethod;
+  createdAtIso: string;
+}
+
+export const POS_CATEGORY_LABELS: Record<PosCategory, string> = {
+  photocopie: 'Photocopie',
+  article: 'Vente d’article',
+  plastification: 'Plastification',
+  reliure: 'Reliure',
+  saisie: 'Saisie / Scan',
+  autre: 'Autre service',
+};

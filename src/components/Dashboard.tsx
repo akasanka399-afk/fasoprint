@@ -39,6 +39,8 @@ import type {
   LivePrintFile,
   LivePrintJob,
   PaymentMethod,
+  PosCategory,
+  PosSale,
   PrintRecord,
   PublicShop,
   Shop,
@@ -46,6 +48,7 @@ import type {
 import {
   BURKINA_CITIES,
   PAYMENT_LABELS,
+  POS_CATEGORY_LABELS,
   STATUS_LABELS,
 } from '../types';
 import {
@@ -56,6 +59,9 @@ import {
   updateShopSettings,
 } from '../lib/firebase';
 import {
+  sqlCreatePosSales,
+  sqlDeletePosSale,
+  sqlFetchPosSales,
   sqlFetchPrintRecords,
   sqlLoadOwnerSubscription,
   sqlRedeemAccessCode,
@@ -81,6 +87,7 @@ import { useTripleClick } from '../hooks/useTripleClick';
 import { PosterPanel } from './PosterPanel';
 import { CustomerSenderPage } from './CustomerSenderPage';
 import { HelpModal } from './HelpModal';
+import { PosPanel } from './PosPanel';
 import { PWAInstallButton } from './PWAInstallButton';
 
 type TabKey = 'queue' | 'poster' | 'ledger' | 'settings';
@@ -140,9 +147,12 @@ export function Dashboard({
   const [helpOpen, setHelpOpen] = useState(false);
 
   const [records, setRecords] = useState<PrintRecord[]>([]);
+  const [posSales, setPosSales] = useState<PosSale[]>([]);
   const [recordsLoading, setRecordsLoading] = useState(false);
   const [ledgerFilter, setLedgerFilter] = useState<'all' | PaymentMethod>('all');
+  const [ledgerSourceFilter, setLedgerSourceFilter] = useState<'all' | 'print' | 'pos'>('all');
   const [ledgerSearch, setLedgerSearch] = useState('');
+  const [confirmDeleteSaleId, setConfirmDeleteSaleId] = useState<string | null>(null);
 
   const [selectedPayment, setSelectedPayment] = useState<PaymentMethod>('cash');
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
@@ -217,18 +227,24 @@ export function Dashboard({
     }).catch(() => {});
   }, [publicShopCard]);
 
-  // Charger l'historique pour un compte connecté (Cloud SQL prioritaire)
+  // Charger l'historique et les ventes POS pour un compte connecté (Cloud SQL prioritaire)
   useEffect(() => {
     if (isDemo || !user) return;
     let active = true;
     setRecordsLoading(true);
-    sqlFetchPrintRecords(200, 0)
-      .then((res) => {
-        if (active) setRecords(res.records);
+    Promise.all([
+      sqlFetchPrintRecords(200, 0)
+        .then((res) => res.records)
+        .catch(() => fetchPrintRecords(user.uid, shop.id)),
+      sqlFetchPosSales(200, 0)
+        .then((res) => res.sales)
+        .catch(() => [] as PosSale[]),
+    ])
+      .then(([recordList, salesList]) => {
+        if (!active) return;
+        setRecords(recordList);
+        setPosSales(salesList);
       })
-      .catch(() => fetchPrintRecords(user.uid, shop.id).then((list) => {
-        if (active) setRecords(list);
-      }))
       .catch((err) => {
         console.error('Erreur chargement historique:', err);
       })
@@ -804,28 +820,136 @@ export function Dashboard({
     }
   };
 
+  const handleCreatePosSales = useCallback(
+    async (
+      paymentMethod: PaymentMethod,
+      items: {
+        category: PosCategory;
+        label: string;
+        quantity: number;
+        unitPriceFcfa: number;
+      }[]
+    ): Promise<PosSale[]> => {
+      if (isDemo || !user) {
+        const ticketCode = `V-${Math.floor(100 + Math.random() * 900)}`;
+        const nowIso = new Date().toISOString();
+        const created: PosSale[] = items.map((item, idx) => ({
+          id: `demo_pos_${Date.now()}_${idx}`,
+          ownerId: shop.ownerId,
+          shopId: shop.id,
+          ticketCode,
+          category: item.category,
+          label: item.label,
+          quantity: item.quantity,
+          unitPriceFcfa: item.unitPriceFcfa,
+          totalFcfa: item.quantity * item.unitPriceFcfa,
+          paymentMethod,
+          createdAtIso: nowIso,
+        }));
+        setPosSales((prev) => [...created, ...prev]);
+        return created;
+      }
+      const created = await sqlCreatePosSales(paymentMethod, items);
+      setPosSales((prev) => [...created, ...prev]);
+      return created;
+    },
+    [isDemo, user, shop.ownerId, shop.id]
+  );
+
+  const handleDeletePosSale = useCallback(
+    async (saleId: string) => {
+      if (confirmDeleteSaleId !== saleId) {
+        setConfirmDeleteSaleId(saleId);
+        return;
+      }
+      setConfirmDeleteSaleId(null);
+      if (isDemo || !user) {
+        setPosSales((prev) => prev.filter((s) => s.id !== saleId));
+        return;
+      }
+      try {
+        await sqlDeletePosSale(saleId);
+        setPosSales((prev) => prev.filter((s) => s.id !== saleId));
+      } catch (err) {
+        console.error('Erreur suppression vente POS:', err);
+      }
+    },
+    [confirmDeleteSaleId, isDemo, user]
+  );
+
+  const unifiedLedger = useMemo(() => {
+    const printItems = records
+      .filter((r) => r.status === 'printed')
+      .map((r) => ({
+        kind: 'print' as const,
+        id: r.id,
+        ticketCode: r.jobCode,
+        createdAtIso: r.createdAtIso || '',
+        title: r.customerName,
+        detail: `${r.paperFormat} · ${r.colorMode === 'color' ? 'Couleur' : 'N&B'} · ${r.copies} ex.`,
+        quantity: r.copies,
+        unitPriceFcfa: r.copies > 0 ? Math.round(r.amountFcfa / r.copies) : r.amountFcfa,
+        paymentMethod: r.paymentMethod,
+        amountFcfa: r.amountFcfa,
+      }));
+
+    const posItems = posSales.map((s) => ({
+      kind: 'pos' as const,
+      id: s.id,
+      ticketCode: s.ticketCode,
+      createdAtIso: s.createdAtIso,
+      title: s.label,
+      detail: `${POS_CATEGORY_LABELS[s.category]} · ${s.quantity} × ${formatFcfa(s.unitPriceFcfa)}`,
+      quantity: s.quantity,
+      unitPriceFcfa: s.unitPriceFcfa,
+      paymentMethod: s.paymentMethod,
+      amountFcfa: s.totalFcfa,
+    }));
+
+    return [...printItems, ...posItems].sort(
+      (a, b) =>
+        new Date(b.createdAtIso || 0).getTime() - new Date(a.createdAtIso || 0).getTime()
+    );
+  }, [records, posSales]);
+
+  const filteredLedger = useMemo(() => {
+    return unifiedLedger.filter((entry) => {
+      if (ledgerSourceFilter !== 'all' && entry.kind !== ledgerSourceFilter) return false;
+      if (ledgerFilter !== 'all' && entry.paymentMethod !== ledgerFilter) return false;
+      if (ledgerSearch.trim()) {
+        const q = ledgerSearch.toLowerCase();
+        return (
+          entry.ticketCode.toLowerCase().includes(q) ||
+          entry.title.toLowerCase().includes(q) ||
+          entry.detail.toLowerCase().includes(q)
+        );
+      }
+      return true;
+    });
+  }, [unifiedLedger, ledgerSourceFilter, ledgerFilter, ledgerSearch]);
+
   const handleExportCsv = () => {
     const header = [
       'Ticket',
+      'Source',
       'Date',
-      'Client',
-      'Fichiers',
-      'Format',
-      'Couleur',
-      'Copies',
+      'Client / Libellé',
+      'Détail',
+      'Quantité',
+      'Prix unitaire (FCFA)',
       'Montant (FCFA)',
       'Paiement',
     ];
-    const rows = filteredRecords.map((r) => [
-      r.jobCode,
-      r.createdAtIso ? formatDateShort(r.createdAtIso) : '',
-      `"${r.customerName.replace(/"/g, '""')}"`,
-      `"${r.fileNamesSummary.replace(/"/g, '""')}"`,
-      r.paperFormat,
-      r.colorMode === 'color' ? 'Couleur' : 'N&B',
-      String(r.copies),
-      String(r.amountFcfa),
-      PAYMENT_LABELS[r.paymentMethod],
+    const rows = filteredLedger.map((entry) => [
+      entry.ticketCode,
+      entry.kind === 'pos' ? 'POS / Autre' : 'Impression QR',
+      entry.createdAtIso ? formatDateShort(entry.createdAtIso) : '',
+      `"${entry.title.replace(/"/g, '""')}"`,
+      `"${entry.detail.replace(/"/g, '""')}"`,
+      String(entry.quantity),
+      String(entry.unitPriceFcfa),
+      String(entry.amountFcfa),
+      PAYMENT_LABELS[entry.paymentMethod],
     ]);
     const csv = [header.join(';'), ...rows.map((r) => r.join(';'))].join('\n');
     const blob = new Blob([`\uFEFF${csv}`], { type: 'text/csv;charset=utf-8;' });
@@ -859,55 +983,47 @@ export function Dashboard({
     });
   }, [jobs, statusFilter, searchQuery]);
 
-  const filteredRecords = useMemo(() => {
-    return records.filter((rec) => {
-      if (ledgerFilter !== 'all' && rec.paymentMethod !== ledgerFilter) return false;
-      if (ledgerSearch.trim()) {
-        const q = ledgerSearch.toLowerCase();
-        return (
-          rec.jobCode.toLowerCase().includes(q) ||
-          rec.customerName.toLowerCase().includes(q) ||
-          rec.fileNamesSummary.toLowerCase().includes(q)
-        );
-      }
-      return true;
-    });
-  }, [records, ledgerFilter, ledgerSearch]);
-
   const ledgerStats = useMemo(() => {
-    const printed = records.filter((r) => r.status === 'printed');
-    const total = printed.reduce((sum, r) => sum + r.amountFcfa, 0);
-    const mobileMoney = printed
+    const total = unifiedLedger.reduce((sum, r) => sum + r.amountFcfa, 0);
+    const mobileMoney = unifiedLedger
       .filter((r) => ['orange_money', 'moov_money', 'wave'].includes(r.paymentMethod))
       .reduce((sum, r) => sum + r.amountFcfa, 0);
 
     const byMethod: { name: string; montant: number }[] = [
       {
         name: 'Espèces',
-        montant: printed.filter((r) => r.paymentMethod === 'cash').reduce((s, r) => s + r.amountFcfa, 0),
+        montant: unifiedLedger
+          .filter((r) => r.paymentMethod === 'cash')
+          .reduce((s, r) => s + r.amountFcfa, 0),
       },
       {
         name: 'Orange Money',
-        montant: printed.filter((r) => r.paymentMethod === 'orange_money').reduce((s, r) => s + r.amountFcfa, 0),
+        montant: unifiedLedger
+          .filter((r) => r.paymentMethod === 'orange_money')
+          .reduce((s, r) => s + r.amountFcfa, 0),
       },
       {
         name: 'Moov Money',
-        montant: printed.filter((r) => r.paymentMethod === 'moov_money').reduce((s, r) => s + r.amountFcfa, 0),
+        montant: unifiedLedger
+          .filter((r) => r.paymentMethod === 'moov_money')
+          .reduce((s, r) => s + r.amountFcfa, 0),
       },
       {
         name: 'Wave',
-        montant: printed.filter((r) => r.paymentMethod === 'wave').reduce((s, r) => s + r.amountFcfa, 0),
+        montant: unifiedLedger
+          .filter((r) => r.paymentMethod === 'wave')
+          .reduce((s, r) => s + r.amountFcfa, 0),
       },
     ];
 
     return {
       total,
-      count: printed.length,
-      average: printed.length > 0 ? Math.round(total / printed.length) : 0,
+      count: unifiedLedger.length,
+      average: unifiedLedger.length > 0 ? Math.round(total / unifiedLedger.length) : 0,
       mobileShare: total > 0 ? Math.round((mobileMoney / total) * 100) : 0,
       byMethod,
     };
-  }, [records]);
+  }, [unifiedLedger]);
 
   const navItems: { id: TabKey; label: string; icon: typeof Inbox; count?: number }[] = [
     { id: 'queue', label: 'File d’impression', icon: Inbox, count: queuedCount },
@@ -1402,7 +1518,7 @@ export function Dashboard({
                   </p>
                 </div>
                 <div className="p-5">
-                  <p className="text-xs text-slate-500">Travaux imprimés</p>
+                  <p className="text-xs text-slate-500">Transactions</p>
                   <p className="mt-1 font-mono text-2xl font-bold text-slate-900 tabular-nums">
                     {ledgerStats.count}
                   </p>
@@ -1420,6 +1536,9 @@ export function Dashboard({
                   </p>
                 </div>
               </div>
+
+              {/* Caisse rapide (POS) pour photocopies, articles et autres services */}
+              <PosPanel shop={shop} onSubmitSale={handleCreatePosSales} />
 
               <div className="bg-white border border-slate-200 rounded-xl p-6">
                 <h2 className="font-display text-base font-semibold text-slate-900 mb-4">
@@ -1445,28 +1564,50 @@ export function Dashboard({
                 </div>
               </div>
 
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
-                  {([
-                    ['all', 'Tous'],
-                    ['cash', 'Espèces'],
-                    ['orange_money', 'Orange'],
-                    ['moov_money', 'Moov'],
-                    ['wave', 'Wave'],
-                  ] as const).map(([key, label]) => (
-                    <button
-                      key={key}
-                      type="button"
-                      onClick={() => setLedgerFilter(key)}
-                      className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
-                        ledgerFilter === key
-                          ? 'bg-white text-slate-900 shadow-sm'
-                          : 'text-slate-600 hover:text-slate-900'
-                      }`}
-                    >
-                      {label}
-                    </button>
-                  ))}
+              <div className="flex flex-col xl:flex-row xl:items-center justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                    {([
+                      ['all', 'Tout'],
+                      ['print', 'Impressions QR'],
+                      ['pos', 'POS / Autres'],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setLedgerSourceFilter(key)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          ledgerSourceFilter === key
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1 p-1 bg-slate-200/70 rounded-lg">
+                    {([
+                      ['all', 'Tous'],
+                      ['cash', 'Espèces'],
+                      ['orange_money', 'Orange'],
+                      ['moov_money', 'Moov'],
+                      ['wave', 'Wave'],
+                    ] as const).map(([key, label]) => (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() => setLedgerFilter(key)}
+                        className={`px-3 py-1.5 text-xs font-medium rounded-md transition-colors whitespace-nowrap cursor-pointer ${
+                          ledgerFilter === key
+                            ? 'bg-white text-slate-900 shadow-sm'
+                            : 'text-slate-600 hover:text-slate-900'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
                 </div>
 
                 <div className="flex items-center gap-2">
@@ -1483,7 +1624,7 @@ export function Dashboard({
                   <button
                     type="button"
                     onClick={handleExportCsv}
-                    disabled={filteredRecords.length === 0}
+                    disabled={filteredLedger.length === 0}
                     className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-50"
                   >
                     <Download className="w-3.5 h-3.5" />
@@ -1497,13 +1638,13 @@ export function Dashboard({
                   <div className="h-12 bg-slate-200 rounded-lg animate-pulse" />
                   <div className="h-12 bg-slate-200 rounded-lg animate-pulse" />
                 </div>
-              ) : filteredRecords.length === 0 ? (
+              ) : filteredLedger.length === 0 ? (
                 <div className="bg-white border border-slate-200 rounded-xl p-10 text-center space-y-2">
                   <p className="font-display text-base font-semibold text-slate-900">
                     Aucune transaction enregistrée
                   </p>
                   <p className="text-sm text-slate-500">
-                    Validez et encaissez une impression depuis la file d’attente pour alimenter votre caisse.
+                    Encaissez une impression QR ou utilisez la caisse rapide POS ci-dessus pour enregistrer une vente.
                   </p>
                 </div>
               ) : (
@@ -1514,32 +1655,56 @@ export function Dashboard({
                         <tr className="border-b border-slate-200 bg-slate-50 text-xs font-medium text-slate-500">
                           <th className="py-3 px-4">Ticket</th>
                           <th className="py-3 px-4">Date</th>
-                          <th className="py-3 px-4">Client</th>
+                          <th className="py-3 px-4">Client / Libellé</th>
                           <th className="py-3 px-4">Détail</th>
                           <th className="py-3 px-4">Paiement</th>
                           <th className="py-3 px-4 text-right">Montant</th>
+                          <th className="py-3 px-4 text-right">Action</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-slate-100 text-sm">
-                        {filteredRecords.map((rec) => (
-                          <tr key={rec.id} className="hover:bg-slate-50/70">
+                        {filteredLedger.map((entry) => (
+                          <tr key={`${entry.kind}_${entry.id}`} className="hover:bg-slate-50/70">
                             <td className="py-3 px-4 font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                              {rec.jobCode}
+                              {entry.ticketCode}
                             </td>
                             <td className="py-3 px-4 text-xs text-slate-500 tabular-nums whitespace-nowrap">
-                              {rec.createdAtIso ? formatDateShort(rec.createdAtIso) : '—'}
+                              {entry.createdAtIso ? formatDateShort(entry.createdAtIso) : '—'}
                             </td>
                             <td className="py-3 px-4 font-medium text-slate-900">
-                              {rec.customerName}
+                              <span className="block">{entry.title}</span>
+                              {entry.kind === 'pos' && (
+                                <span className="text-[11px] text-[#1D4ED8] font-medium">
+                                  POS comptoir
+                                </span>
+                              )}
                             </td>
                             <td className="py-3 px-4 text-xs text-slate-600 tabular-nums whitespace-nowrap">
-                              {rec.paperFormat} · {rec.colorMode === 'color' ? 'Couleur' : 'N&B'} · {rec.copies} ex.
+                              {entry.detail}
                             </td>
                             <td className="py-3 px-4 text-xs text-slate-700 whitespace-nowrap">
-                              {PAYMENT_LABELS[rec.paymentMethod]}
+                              {PAYMENT_LABELS[entry.paymentMethod]}
                             </td>
                             <td className="py-3 px-4 text-right font-mono font-semibold text-slate-900 tabular-nums whitespace-nowrap">
-                              {formatFcfa(rec.amountFcfa)}
+                              {formatFcfa(entry.amountFcfa)}
+                            </td>
+                            <td className="py-3 px-4 text-right whitespace-nowrap">
+                              {entry.kind === 'pos' ? (
+                                <button
+                                  type="button"
+                                  onClick={() => handleDeletePosSale(entry.id)}
+                                  className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs cursor-pointer ${
+                                    confirmDeleteSaleId === entry.id
+                                      ? 'bg-red-600 text-white font-medium'
+                                      : 'text-slate-400 hover:text-red-600 hover:bg-red-50'
+                                  }`}
+                                >
+                                  <Trash2 className="w-3.5 h-3.5" />
+                                  {confirmDeleteSaleId === entry.id ? 'Confirmer' : ''}
+                                </button>
+                              ) : (
+                                <span className="text-xs text-slate-300">—</span>
+                              )}
                             </td>
                           </tr>
                         ))}

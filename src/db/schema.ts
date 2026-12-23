@@ -135,6 +135,32 @@ export const accessCodes = pgTable(
   ]
 );
 
+export const posSales = pgTable(
+  'pos_sales',
+  {
+    id: serial('id').primaryKey(),
+    saleId: text('sale_id').notNull().unique(),
+    shopRefId: integer('shop_ref_id')
+      .references(() => shops.id, { onDelete: 'cascade' })
+      .notNull(),
+    shopId: text('shop_id').notNull(),
+    ownerUid: text('owner_uid').notNull(),
+    ticketCode: text('ticket_code').notNull(),
+    category: text('category').notNull().default('autre'),
+    label: text('label').notNull(),
+    quantity: integer('quantity').notNull().default(1),
+    unitPriceFcfa: integer('unit_price_fcfa').notNull().default(0),
+    totalFcfa: integer('total_fcfa').notNull().default(0),
+    paymentMethod: text('payment_method').notNull().default('cash'),
+    createdAt: timestamp('created_at').defaultNow().notNull(),
+  },
+  (table) => [
+    index('pos_sales_shop_id_idx').on(table.shopId),
+    index('pos_sales_owner_uid_idx').on(table.ownerUid),
+    index('pos_sales_created_at_idx').on(table.createdAt),
+  ]
+);
+
 export const usersRelations = relations(users, ({ many }) => ({
   shops: many(shops),
 }));
@@ -146,6 +172,14 @@ export const shopsRelations = relations(shops, ({ one, many }) => ({
   }),
   printRecords: many(printRecords),
   subscriptions: many(subscriptions),
+  posSales: many(posSales),
+}));
+
+export const posSalesRelations = relations(posSales, ({ one }) => ({
+  shop: one(shops, {
+    fields: [posSales.shopRefId],
+    references: [shops.id],
+  }),
 }));
 
 export const printRecordsRelations = relations(printRecords, ({ one }) => ({

@@ -13,12 +13,15 @@ import {
 } from './src/middleware/auth.ts';
 import {
   createAccessCodesBatchAdminSql,
+  createPosSalesBatchInSql,
   createPrintRecordInSql,
   createSubscriptionAdminSql,
+  deletePosSaleInSql,
   getAdminStatsSql,
   getOrCreateOwnerSubscriptionInSql,
   getPublicShopByCodeFromSql,
   listAccessCodesAdminSql,
+  listOwnerPosSales,
   listOwnerPrintRecords,
   listSubscriptionsAdminSql,
   redeemAccessCodeInSql,
@@ -30,6 +33,7 @@ import {
   updateSubscriptionAdminSql,
   type PaymentKey,
   type PlanKey,
+  type PosCategoryKey,
   type SubPayKey,
   type SubStatusKey,
 } from './src/db/repository.ts';
@@ -1293,6 +1297,69 @@ async function startServer() {
         res.json({ ok: true });
       } catch (error) {
         console.error('SQL PATCH /admin/access-codes/revoke failed:', error);
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Erreur serveur.',
+        });
+      }
+    }
+  );
+
+  // ---------- API POS Caisse (photocopies, articles & autres services) ----------
+  app.get('/api/sql/pos-sales', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const limit = Number(req.query.limit || 200);
+      const offset = Number(req.query.offset || 0);
+      const data = await listOwnerPosSales(req.user!.uid, limit, offset);
+      res.json(data);
+    } catch (error) {
+      console.error('SQL GET /pos-sales failed:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Erreur serveur.',
+      });
+    }
+  });
+
+  app.post('/api/sql/pos-sales', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const body = req.body as {
+        paymentMethod?: PaymentKey;
+        items?: {
+          category?: PosCategoryKey;
+          label: string;
+          quantity: number;
+          unitPriceFcfa: number;
+        }[];
+      };
+      const items = Array.isArray(body.items) ? body.items : [];
+      const sales = await createPosSalesBatchInSql(
+        req.user!.uid,
+        (body.paymentMethod || 'cash') as PaymentKey,
+        items
+      );
+      if (!sales) {
+        res.status(404).json({ error: 'Secrétariat introuvable.' });
+        return;
+      }
+      res.status(201).json({ sales });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Vente impossible.';
+      res.status(/Ajoutez au moins/i.test(message) ? 400 : 500).json({ error: message });
+    }
+  });
+
+  app.delete(
+    '/api/sql/pos-sales/:saleId',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const ok = await deletePosSaleInSql(req.user!.uid, req.params.saleId);
+        if (!ok) {
+          res.status(404).json({ error: 'Vente introuvable.' });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (error) {
+        console.error('SQL DELETE /pos-sales failed:', error);
         res.status(500).json({
           error: error instanceof Error ? error.message : 'Erreur serveur.',
         });

@@ -3,11 +3,20 @@ import { and, count, desc, eq, ilike, or, sql } from 'drizzle-orm';
 import { db } from './index.ts';
 import {
   accessCodes,
+  posSales,
   printRecords,
   shops,
   subscriptions,
   users,
 } from './schema.ts';
+
+export type PosCategoryKey =
+  | 'photocopie'
+  | 'article'
+  | 'plastification'
+  | 'reliure'
+  | 'saisie'
+  | 'autre';
 
 export type PlanKey = 'essential' | 'pro' | 'network';
 export type SubStatusKey = 'active' | 'trial' | 'expired' | 'suspended';
@@ -947,5 +956,149 @@ export async function getAdminStatsSql() {
     };
   } catch (error) {
     handleDbError('getAdminStatsSql', error);
+  }
+}
+
+const VALID_POS_CATEGORIES: PosCategoryKey[] = [
+  'photocopie',
+  'article',
+  'plastification',
+  'reliure',
+  'saisie',
+  'autre',
+];
+
+function mapPosSaleRow(row: typeof posSales.$inferSelect) {
+  return {
+    id: row.saleId,
+    ownerId: row.ownerUid,
+    shopId: row.shopId,
+    ticketCode: row.ticketCode,
+    category: (VALID_POS_CATEGORIES.includes(row.category as PosCategoryKey)
+      ? row.category
+      : 'autre') as PosCategoryKey,
+    label: row.label,
+    quantity: row.quantity,
+    unitPriceFcfa: row.unitPriceFcfa,
+    totalFcfa: row.totalFcfa,
+    paymentMethod: row.paymentMethod as PaymentKey,
+    createdAtIso: row.createdAt.toISOString(),
+  };
+}
+
+export async function listOwnerPosSales(uid: string, pageLimit = 200, offset = 0) {
+  try {
+    const safeLimit = clampInt(pageLimit, 200, 1, 500);
+    const safeOffset = clampInt(offset, 0, 0, 100_000);
+    const rows = await db
+      .select()
+      .from(posSales)
+      .where(eq(posSales.ownerUid, uid))
+      .orderBy(desc(posSales.createdAt))
+      .limit(safeLimit)
+      .offset(safeOffset);
+
+    const totalRes = await db
+      .select({ total: count() })
+      .from(posSales)
+      .where(eq(posSales.ownerUid, uid));
+
+    return {
+      total: Number(totalRes[0]?.total ?? 0),
+      sales: rows.map(mapPosSaleRow),
+    };
+  } catch (error) {
+    handleDbError('listOwnerPosSales', error);
+  }
+}
+
+export async function createPosSalesBatchInSql(
+  uid: string,
+  paymentMethod: PaymentKey,
+  items: {
+    category?: PosCategoryKey;
+    label: string;
+    quantity: number;
+    unitPriceFcfa: number;
+  }[]
+) {
+  const safePayment: PaymentKey = [
+    'cash',
+    'orange_money',
+    'moov_money',
+    'wave',
+  ].includes(paymentMethod)
+    ? paymentMethod
+    : 'cash';
+
+  const cleanedItems = items
+    .slice(0, 30)
+    .map((item) => {
+      const label = cleanText(item.label, 120);
+      const quantity = clampInt(item.quantity, 1, 1, 10_000);
+      const unitPriceFcfa = clampInt(item.unitPriceFcfa, 0, 0, 10_000_000);
+      const category: PosCategoryKey =
+        item.category && VALID_POS_CATEGORIES.includes(item.category)
+          ? item.category
+          : 'autre';
+      return {
+        category,
+        label,
+        quantity,
+        unitPriceFcfa,
+        totalFcfa: quantity * unitPriceFcfa,
+      };
+    })
+    .filter((i) => i.label.length >= 1 && i.totalFcfa >= 0);
+
+  if (cleanedItems.length === 0) {
+    throw new Error('Ajoutez au moins un article ou service avec un libellé.');
+  }
+
+  try {
+    const owned = await db
+      .select()
+      .from(shops)
+      .where(eq(shops.ownerUid, uid))
+      .limit(1);
+    if (!owned[0]) return null;
+
+    const ticketCode = `V-${crypto.randomInt(100, 999)}`;
+    const inserted = await db.transaction(async (tx) => {
+      return tx
+        .insert(posSales)
+        .values(
+          cleanedItems.map((item) => ({
+            saleId: `pos_${crypto.randomBytes(8).toString('hex')}`,
+            shopRefId: owned[0].id,
+            shopId: owned[0].shopId,
+            ownerUid: uid,
+            ticketCode,
+            category: item.category,
+            label: item.label,
+            quantity: item.quantity,
+            unitPriceFcfa: item.unitPriceFcfa,
+            totalFcfa: item.totalFcfa,
+            paymentMethod: safePayment,
+          }))
+        )
+        .returning();
+    });
+
+    return inserted.map(mapPosSaleRow);
+  } catch (error) {
+    handleDbError('createPosSalesBatchInSql', error);
+  }
+}
+
+export async function deletePosSaleInSql(uid: string, saleId: string) {
+  try {
+    const deleted = await db
+      .delete(posSales)
+      .where(and(eq(posSales.saleId, saleId), eq(posSales.ownerUid, uid)))
+      .returning();
+    return Boolean(deleted[0]);
+  } catch (error) {
+    handleDbError('deletePosSaleInSql', error);
   }
 }
