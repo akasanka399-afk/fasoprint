@@ -44,8 +44,11 @@ export function LandingPage({
         <div className="max-w-7xl mx-auto px-6 h-16 flex items-center justify-between gap-8">
           <a
             href="#accueil"
-            onClick={handleBrandTripleClick}
-            className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 select-none"
+            onClick={(e) => {
+              e.preventDefault();
+              handleBrandTripleClick();
+            }}
+            className="font-display text-xl font-bold tracking-tight text-slate-900 whitespace-nowrap shrink-0 select-none touch-manipulation"
           >
             FasoPrint
           </a>
@@ -469,7 +472,10 @@ export function LandingPage({
       <footer className="bg-white border-t border-slate-200">
         <div className="max-w-7xl mx-auto px-6 py-8 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
           <div className="text-center sm:text-left space-y-1">
-            <p onClick={handleBrandTripleClick} className="select-none cursor-default">
+            <p
+              onClick={handleBrandTripleClick}
+              className="select-none cursor-default touch-manipulation"
+            >
               FasoPrint · Impression directe par QR code pour le Burkina Faso
             </p>
             <p className="tabular-nums">

@@ -2,9 +2,9 @@ import { useCallback, useRef } from 'react';
 
 /**
  * Triggers a callback after 3 rapid consecutive clicks/taps
- * within `maxDelayMs` (default 600ms).
+ * within `maxDelayMs` (default 900ms).
  */
-export function useTripleClick(onTripleClick: () => void, maxDelayMs = 600) {
+export function useTripleClick(onTripleClick: () => void, maxDelayMs = 900) {
   const countRef = useRef(0);
   const timerRef = useRef<number | null>(null);
 

@@ -121,6 +121,10 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
     note: '',
   });
   const [justGenerated, setJustGenerated] = useState<AccessCode[]>([]);
+  const [createdSubNotice, setCreatedSubNotice] = useState<{
+    shopName: string;
+    code: string;
+  } | null>(null);
   const [modalError, setModalError] = useState<string | null>(null);
   const [modalSaving, setModalSaving] = useState(false);
 
@@ -482,6 +486,7 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
         }
       }
 
+      const createdShopName = subForm.shopName.trim();
       setSubForm({
         shopName: '',
         city: 'Ouagadougou',
@@ -491,6 +496,8 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
         paymentMethod: 'orange_money',
         generateCodeToo: true,
       });
+      setCreatedSubNotice({ shopName: createdShopName, code: generatedCode });
+      setActiveTab('subscriptions');
       setNewSubOpen(false);
     } catch (err) {
       setModalError(err instanceof Error ? err.message : 'Erreur lors de la création.');
@@ -766,12 +773,24 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
                 {activeTitle}
               </h1>
               <p className="text-[11px] text-slate-500 truncate">
-                Gestion des abonnements et licences prépayées · {isDemo ? 'Données de démo' : 'Base Firestore'}
+                Gestion des abonnements et licences prépayées{isDemo ? ' · Mode aperçu' : ''}
               </p>
             </div>
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setModalError(null);
+                setNewSubOpen(true);
+              }}
+              className="inline-flex items-center gap-1.5 px-3 py-2 text-sm font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              <span className="hidden md:inline">Nouveau secrétariat</span>
+              <span className="md:hidden">Secrétariat</span>
+            </button>
             <button
               type="button"
               onClick={() => {
@@ -820,6 +839,50 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
               </p>
             </div>
           </div>
+
+          {createdSubNotice && (
+            <div className="p-3.5 rounded-xl bg-emerald-50 border border-emerald-200 flex flex-wrap items-center justify-between gap-3 text-sm text-emerald-900">
+              <div className="min-w-0">
+                <p className="font-medium">
+                  Secrétariat « {createdSubNotice.shopName} » créé avec succès.
+                </p>
+                {createdSubNotice.code && (
+                  <p className="text-xs text-emerald-800 mt-0.5 font-mono tabular-nums">
+                    Code d’accès : {createdSubNotice.code}
+                  </p>
+                )}
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {createdSubNotice.code && (
+                  <button
+                    type="button"
+                    onClick={() => copyText('created-sub-code', createdSubNotice.code)}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-emerald-900 bg-white border border-emerald-300 rounded-lg hover:bg-emerald-100 cursor-pointer"
+                  >
+                    {copiedKey === 'created-sub-code' ? (
+                      <>
+                        <Check className="w-3.5 h-3.5" />
+                        Copié
+                      </>
+                    ) : (
+                      <>
+                        <Copy className="w-3.5 h-3.5" />
+                        Copier le code
+                      </>
+                    )}
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setCreatedSubNotice(null)}
+                  aria-label="Fermer la confirmation"
+                  className="w-7 h-7 rounded-lg flex items-center justify-center text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+            </div>
+          )}
 
           {loadError && (
             <div className="p-3 rounded-lg bg-red-50 border border-red-200 text-sm text-red-700">
@@ -882,7 +945,7 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
                         className="inline-flex items-center gap-1.5 h-9 px-3 text-xs font-medium text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 whitespace-nowrap shrink-0 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        Nouveau
+                        Nouveau secrétariat
                       </button>
                     </div>
                   </div>

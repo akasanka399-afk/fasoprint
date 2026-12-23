@@ -10,6 +10,7 @@ import { CustomerSenderPage } from './components/CustomerSenderPage';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import {
   auth,
+  completeGoogleRedirectSignIn,
   loadOrCreateUserShop,
   signInWithGoogleAccount,
   signOutAccount,
@@ -86,10 +87,16 @@ function FasoPrintApp() {
 
   useEffect(() => {
     try {
-      registerSW({
-        immediate: false,
+      const isStandalone =
+        typeof window !== 'undefined' &&
+        (window.matchMedia('(display-mode: standalone)').matches ||
+          (window.navigator as { standalone?: boolean }).standalone === true);
+      const updateSW = registerSW({
+        immediate: isStandalone,
         onNeedReload() {
-          // Eviter les rechargements forces dans l'apercu iframe
+          if (isStandalone) {
+            void updateSW(true);
+          }
         },
         onRegisterError(err) {
           console.warn('Service worker non enregistre:', err);
@@ -98,6 +105,20 @@ function FasoPrintApp() {
     } catch {
       // Service worker ignore si indisponible
     }
+  }, []);
+
+  useEffect(() => {
+    completeGoogleRedirectSignIn().catch((err) => {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/unauthorized-domain') {
+        setAuthError('Ce domaine n’est pas autorisé pour la connexion Google.');
+      } else if (code && code !== 'auth/popup-closed-by-user') {
+        setAuthError('La connexion Google n’a pas pu aboutir. Réessayez.');
+      }
+    });
   }, []);
 
   useEffect(() => {
@@ -182,11 +203,25 @@ function FasoPrintApp() {
     try {
       await signInWithGoogleAccount();
     } catch (err) {
-      setAuthError(
-        err instanceof Error && err.message.includes('popup-closed')
-          ? 'Connexion annulée.'
-          : 'Impossible d’ouvrir la connexion Google. Réessayez.'
-      );
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code || '')
+          : '';
+      if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+        setAuthError('Connexion annulée.');
+      } else if (code === 'auth/unauthorized-domain') {
+        setAuthError(
+          'Ce domaine n’est pas encore autorisé pour la connexion Google. Ouvrez l’app depuis le lien principal ou contactez l’administrateur.'
+        );
+      } else if (code === 'auth/network-request-failed') {
+        setAuthError('Connexion internet interrompue. Vérifiez votre réseau et réessayez.');
+      } else if (code === 'auth/popup-blocked') {
+        setAuthError(
+          'La fenêtre Google a été bloquée par l’appareil. Autorisez les pop-ups ou ouvrez FasoPrint dans le navigateur.'
+        );
+      } else {
+        setAuthError('Impossible d’ouvrir la connexion Google. Réessayez.');
+      }
     } finally {
       setAuthLoading(false);
     }
@@ -236,7 +271,9 @@ function FasoPrintApp() {
         />
       );
     }
-    const isAdminUser = Boolean(user && user.email === PLATFORM_ADMIN_EMAIL);
+    const isAdminUser = Boolean(
+      user && (user.email || '').toLowerCase() === PLATFORM_ADMIN_EMAIL
+    );
     return (
       <AdminDashboard
         user={isAdminUser ? user : null}

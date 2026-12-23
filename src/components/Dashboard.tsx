@@ -70,6 +70,7 @@ import {
 } from '../lib/sql-api';
 import {
   PLAN_META,
+  PLATFORM_ADMIN_EMAIL,
   SUB_STATUS_LABELS,
   SUPPORT_PHONES,
   SUPPORT_PHONES_DISPLAY,
@@ -190,6 +191,9 @@ export function Dashboard({
   } | null>(null);
 
   const handleAdminTripleClick = useTripleClick(onOpenAdmin);
+  const isPlatformAdmin = Boolean(
+    !isDemo && user && (user.email || '').toLowerCase() === PLATFORM_ADMIN_EMAIL
+  );
 
   const soundEnabledRef = useRef(soundEnabled);
   soundEnabledRef.current = soundEnabled;
@@ -1041,7 +1045,7 @@ export function Dashboard({
         <div className="h-16 px-6 flex items-center border-b border-slate-200">
           <span
             onClick={handleAdminTripleClick}
-            className="font-display text-xl font-bold tracking-tight text-slate-900 select-none cursor-default"
+            className="font-display text-xl font-bold tracking-tight text-slate-900 select-none cursor-default touch-manipulation"
           >
             FasoPrint
           </span>
@@ -1088,6 +1092,16 @@ export function Dashboard({
 
         <div className="p-4 border-t border-slate-200 space-y-2.5">
           <PWAInstallButton variant="compact" />
+          {isPlatformAdmin && (
+            <button
+              type="button"
+              onClick={onOpenAdmin}
+              className="w-full inline-flex items-center justify-center gap-2 py-2 px-3 text-xs font-medium text-[#1D4ED8] bg-[#EFF6FF] border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer"
+            >
+              <ShieldCheck className="w-3.5 h-3.5" />
+              Administration
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setHelpOpen(true)}
@@ -1156,7 +1170,7 @@ export function Dashboard({
                 onClick={() => {
                   handleAdminTripleClick();
                 }}
-                className="font-display text-lg font-bold text-slate-900 select-none cursor-default"
+                className="font-display text-lg font-bold text-slate-900 select-none cursor-default touch-manipulation"
               >
                 FasoPrint
               </span>
@@ -1201,15 +1215,28 @@ export function Dashboard({
             </nav>
             <div className="p-4 border-t border-slate-200 space-y-2">
               <PWAInstallButton variant="compact" />
+              {isPlatformAdmin && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMobileMenuOpen(false);
+                    onOpenAdmin();
+                  }}
+                  className="w-full flex items-center justify-center gap-2 py-2.5 text-sm font-medium text-[#1D4ED8] bg-[#EFF6FF] border border-blue-200 rounded-lg cursor-pointer"
+                >
+                  <ShieldCheck className="w-4 h-4" />
+                  Administration
+                </button>
+              )}
               <button
                 type="button"
                 onClick={() => {
                   setMobileMenuOpen(false);
                   setHelpOpen(true);
                 }}
-                className="w-full flex items-center justify-center gap-2 py-2.5 text-sm font-medium text-[#1D4ED8] bg-[#EFF6FF] rounded-lg cursor-pointer"
+                className="w-full flex items-center justify-center gap-2 py-2.5 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg cursor-pointer"
               >
-                <HelpCircle className="w-4 h-4" />
+                <HelpCircle className="w-4 h-4 text-[#1D4ED8]" />
                 Aide à l’utilisation
               </button>
               <button
@@ -1240,7 +1267,7 @@ export function Dashboard({
             <div className="min-w-0">
               <h1
                 onClick={handleAdminTripleClick}
-                className="font-display text-lg font-semibold text-slate-900 truncate select-none cursor-default"
+                className="font-display text-lg font-semibold text-slate-900 truncate select-none cursor-default touch-manipulation"
               >
                 {activeTitle}
               </h1>
