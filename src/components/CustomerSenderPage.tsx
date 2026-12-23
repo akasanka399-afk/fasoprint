@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   ArrowLeft,
   Camera,
@@ -10,6 +10,7 @@ import {
   Plus,
   Send,
   ShieldCheck,
+  Upload,
   X,
 } from 'lucide-react';
 import type {
@@ -81,10 +82,7 @@ export function CustomerSenderPage({
   const [submitError, setSubmitError] = useState<string | null>(null);
   const [fileNotice, setFileNotice] = useState<string | null>(null);
   const [sentJob, setSentJob] = useState<LivePrintJob | null>(null);
-
-  const cameraInputRef = useRef<HTMLInputElement>(null);
-  const galleryInputRef = useRef<HTMLInputElement>(null);
-  const pdfInputRef = useRef<HTMLInputElement>(null);
+  const [isDragging, setIsDragging] = useState(false);
 
   useEffect(() => {
     if (initialShop) {
@@ -147,8 +145,8 @@ export function CustomerSenderPage({
     };
   }, []);
 
-  const handleFilesAdded = (fileList: FileList | null) => {
-    if (!fileList || fileList.length === 0) return;
+  const handleFilesAdded = (pickedFiles: File[]) => {
+    if (pickedFiles.length === 0) return;
     setSubmitError(null);
     setFileNotice(null);
 
@@ -158,7 +156,7 @@ export function CustomerSenderPage({
     let skippedSize = 0;
     let skippedLimit = 0;
 
-    for (const file of Array.from(fileList)) {
+    for (const file of pickedFiles) {
       if (additions.length >= remaining) {
         skippedLimit += 1;
         continue;
@@ -181,10 +179,19 @@ export function CustomerSenderPage({
         (mime.startsWith('image/') && !mime.includes('heic') && !mime.includes('heif')) ||
         (!mime && PREVIEWABLE_IMAGE_EXT_REGEX.test(name));
 
+      let previewUrl: string | null = null;
+      if (isPreviewableImage) {
+        try {
+          previewUrl = URL.createObjectURL(file);
+        } catch {
+          previewUrl = null;
+        }
+      }
+
       additions.push({
         id: `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`,
         file,
-        previewUrl: isPreviewableImage ? URL.createObjectURL(file) : null,
+        previewUrl,
       });
     }
 
@@ -209,6 +216,12 @@ export function CustomerSenderPage({
     if (additions.length > 0) {
       setSelectedFiles((prev) => [...prev, ...additions]);
     }
+  };
+
+  const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const picked = e.currentTarget.files ? Array.from(e.currentTarget.files) : [];
+    handleFilesAdded(picked);
+    e.currentTarget.value = '';
   };
 
   const handleRemoveFile = (id: string) => {
@@ -452,7 +465,26 @@ export function CustomerSenderPage({
         ) : (
           <>
             {/* Étape 1 : Choisir une photo ou un PDF */}
-            <section className="space-y-3">
+            <section
+              className={`space-y-3 rounded-2xl transition-colors ${
+                isDragging ? 'ring-2 ring-[#1D4ED8] bg-blue-50/60 p-2 -m-2' : ''
+              }`}
+              onDragOver={(e) => {
+                e.preventDefault();
+                if (!isDragging) setIsDragging(true);
+              }}
+              onDragLeave={(e) => {
+                if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                  setIsDragging(false);
+                }
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                const dropped = e.dataTransfer?.files ? Array.from(e.dataTransfer.files) : [];
+                handleFilesAdded(dropped);
+              }}
+            >
               <div className="flex items-center gap-2.5">
                 <span className="w-6 h-6 rounded-full bg-[#1D4ED8] text-white text-xs font-mono font-semibold flex items-center justify-center shrink-0">
                   {selectedFiles.length > 0 ? '✓' : '1'}
@@ -462,71 +494,94 @@ export function CustomerSenderPage({
                 </h2>
               </div>
 
-              <input
-                id="fp-camera-input"
-                ref={cameraInputRef}
-                type="file"
-                accept="image/*"
-                capture="environment"
-                className="sr-only"
-                onChange={(e) => {
-                  handleFilesAdded(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-              <input
-                id="fp-gallery-input"
-                ref={galleryInputRef}
-                type="file"
-                accept="image/*,.heic,.heif"
-                multiple
-                className="sr-only"
-                onChange={(e) => {
-                  handleFilesAdded(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-              <input
-                id="fp-pdf-input"
-                ref={pdfInputRef}
-                type="file"
-                accept="application/pdf,.pdf"
-                multiple
-                className="sr-only"
-                onChange={(e) => {
-                  handleFilesAdded(e.target.files);
-                  e.target.value = '';
-                }}
-              />
-
               <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
-                <label
-                  htmlFor="fp-camera-input"
-                  className="min-h-[86px] rounded-xl bg-[#1D4ED8] text-white flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center hover:bg-[#1E40AF] active:scale-[0.99] transition-all cursor-pointer touch-manipulation select-none"
-                >
-                  <Camera className="w-6 h-6 shrink-0" />
-                  <span className="text-xs sm:text-sm font-medium leading-tight">
-                    Prendre photo
+                <div className="relative isolate overflow-hidden min-h-[86px] rounded-xl bg-[#1D4ED8] text-white hover:bg-[#1E40AF] transition-colors">
+                  <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center pointer-events-none select-none">
+                    <Camera className="w-6 h-6 shrink-0" />
+                    <span className="text-xs sm:text-sm font-medium leading-tight">
+                      Prendre photo
+                    </span>
+                  </div>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    capture="environment"
+                    aria-label="Prendre une photo avec la caméra"
+                    onClick={(e) => {
+                      e.currentTarget.value = '';
+                    }}
+                    onChange={handleFileInputChange}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                  />
+                </div>
+
+                <div className="relative isolate overflow-hidden min-h-[86px] rounded-xl bg-white border border-slate-200 text-slate-900 hover:bg-slate-50 transition-colors">
+                  <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center pointer-events-none select-none">
+                    <ImagePlus className="w-6 h-6 text-[#1D4ED8] shrink-0" />
+                    <span className="text-xs sm:text-sm font-medium leading-tight">
+                      Galerie photos
+                    </span>
+                  </div>
+                  <input
+                    type="file"
+                    accept="image/*"
+                    multiple
+                    aria-label="Choisir des photos dans la galerie"
+                    onClick={(e) => {
+                      e.currentTarget.value = '';
+                    }}
+                    onChange={handleFileInputChange}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                  />
+                </div>
+
+                <div className="relative isolate overflow-hidden min-h-[86px] rounded-xl bg-white border border-slate-200 text-slate-900 hover:bg-slate-50 transition-colors">
+                  <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center pointer-events-none select-none">
+                    <FileText className="w-6 h-6 text-[#1D4ED8] shrink-0" />
+                    <span className="text-xs sm:text-sm font-medium leading-tight">
+                      Fichier PDF
+                    </span>
+                  </div>
+                  <input
+                    type="file"
+                    accept=".pdf,application/pdf"
+                    multiple
+                    aria-label="Choisir un fichier PDF"
+                    onClick={(e) => {
+                      e.currentTarget.value = '';
+                    }}
+                    onChange={handleFileInputChange}
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                  />
+                </div>
+              </div>
+
+              {/* Sélecteur universel sans filtre accept (compatibilité maximale Android / WebView / ordinateur) */}
+              <div
+                className={`relative isolate overflow-hidden rounded-xl border border-dashed px-4 py-3 transition-colors ${
+                  isDragging
+                    ? 'border-[#1D4ED8] bg-blue-50 text-[#1D4ED8]'
+                    : 'border-slate-300 bg-white text-slate-700 hover:border-[#1D4ED8] hover:text-[#1D4ED8]'
+                }`}
+              >
+                <div className="flex items-center justify-center gap-2 text-xs sm:text-sm font-medium pointer-events-none select-none">
+                  <Upload className="w-4 h-4 shrink-0" />
+                  <span>
+                    {isDragging
+                      ? 'Déposez vos fichiers ici'
+                      : 'Ou parcourir tous les fichiers (photo ou PDF)'}
                   </span>
-                </label>
-                <label
-                  htmlFor="fp-gallery-input"
-                  className="min-h-[86px] rounded-xl bg-white border border-slate-200 text-slate-900 flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center hover:bg-slate-50 active:scale-[0.99] transition-all cursor-pointer touch-manipulation select-none"
-                >
-                  <ImagePlus className="w-6 h-6 text-[#1D4ED8] shrink-0" />
-                  <span className="text-xs sm:text-sm font-medium leading-tight">
-                    Galerie photos
-                  </span>
-                </label>
-                <label
-                  htmlFor="fp-pdf-input"
-                  className="min-h-[86px] rounded-xl bg-white border border-slate-200 text-slate-900 flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center hover:bg-slate-50 active:scale-[0.99] transition-all cursor-pointer touch-manipulation select-none"
-                >
-                  <FileText className="w-6 h-6 text-[#1D4ED8] shrink-0" />
-                  <span className="text-xs sm:text-sm font-medium leading-tight">
-                    Fichier PDF
-                  </span>
-                </label>
+                </div>
+                <input
+                  type="file"
+                  multiple
+                  aria-label="Parcourir tous les fichiers sur votre appareil"
+                  onClick={(e) => {
+                    e.currentTarget.value = '';
+                  }}
+                  onChange={handleFileInputChange}
+                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                />
               </div>
 
               <p className="text-[11px] text-slate-500">
@@ -590,22 +645,42 @@ export function CustomerSenderPage({
                     );
                   })}
                   {selectedFiles.length < MAX_FILES && (
-                    <label
-                      htmlFor="fp-gallery-input"
-                      className="w-24 h-24 rounded-xl border border-dashed border-slate-300 bg-white text-slate-500 flex flex-col items-center justify-center gap-1 hover:border-[#1D4ED8] hover:text-[#1D4ED8] transition-colors cursor-pointer select-none"
-                    >
-                      <Plus className="w-5 h-5" />
-                      <span className="text-[11px] font-medium">Photo</span>
-                    </label>
+                    <div className="relative isolate overflow-hidden w-24 h-24 rounded-xl border border-dashed border-slate-300 bg-white text-slate-500 hover:border-[#1D4ED8] hover:text-[#1D4ED8] transition-colors">
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-1 pointer-events-none select-none">
+                        <Plus className="w-5 h-5" />
+                        <span className="text-[11px] font-medium">Photo</span>
+                      </div>
+                      <input
+                        type="file"
+                        accept="image/*"
+                        multiple
+                        aria-label="Ajouter une photo"
+                        onClick={(e) => {
+                          e.currentTarget.value = '';
+                        }}
+                        onChange={handleFileInputChange}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                      />
+                    </div>
                   )}
                   {selectedFiles.length < MAX_FILES && (
-                    <label
-                      htmlFor="fp-pdf-input"
-                      className="w-24 h-24 rounded-xl border border-dashed border-slate-300 bg-white text-slate-500 flex flex-col items-center justify-center gap-1 hover:border-[#1D4ED8] hover:text-[#1D4ED8] transition-colors cursor-pointer select-none"
-                    >
-                      <FileText className="w-5 h-5" />
-                      <span className="text-[11px] font-medium">PDF</span>
-                    </label>
+                    <div className="relative isolate overflow-hidden w-24 h-24 rounded-xl border border-dashed border-slate-300 bg-white text-slate-500 hover:border-[#1D4ED8] hover:text-[#1D4ED8] transition-colors">
+                      <div className="w-full h-full flex flex-col items-center justify-center gap-1 pointer-events-none select-none">
+                        <FileText className="w-5 h-5" />
+                        <span className="text-[11px] font-medium">PDF</span>
+                      </div>
+                      <input
+                        type="file"
+                        accept=".pdf,application/pdf"
+                        multiple
+                        aria-label="Ajouter un PDF"
+                        onClick={(e) => {
+                          e.currentTarget.value = '';
+                        }}
+                        onChange={handleFileInputChange}
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                      />
+                    </div>
                   )}
                 </div>
               )}
