@@ -122,6 +122,21 @@ export async function signOutAccount() {
   return signOut(auth);
 }
 
+export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
+  await auth.authStateReady();
+  const user = auth.currentUser;
+  if (!user) {
+    throw new Error('Connexion requise.');
+  }
+  const token = await user.getIdToken();
+  const headers = new Headers(init.headers);
+  headers.set('Authorization', `Bearer ${token}`);
+  if (typeof init.body === 'string' && !headers.has('Content-Type')) {
+    headers.set('Content-Type', 'application/json');
+  }
+  return fetch(input, { ...init, headers });
+}
+
 function sanitizeText(value: string, maxLen: number): string {
   return value.trim().slice(0, maxLen);
 }

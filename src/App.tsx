@@ -14,6 +14,7 @@ import {
   signInWithGoogleAccount,
   signOutAccount,
 } from './lib/firebase';
+import { sqlSyncOrLoadOwnerShop } from './lib/sql-api';
 import { PLATFORM_ADMIN_EMAIL } from './lib/plans';
 import { DEMO_SHOP, type Shop } from './types';
 
@@ -106,8 +107,18 @@ function FasoPrintApp() {
       if (nextUser) {
         setShopLoading(true);
         try {
-          const loaded = await loadOrCreateUserShop(nextUser.uid, nextUser.displayName);
-          setShop(loaded);
+          const firestoreShop = await loadOrCreateUserShop(
+            nextUser.uid,
+            nextUser.displayName
+          ).catch(() => null);
+          const sqlShop = await sqlSyncOrLoadOwnerShop(firestoreShop ?? undefined).catch(
+            () => null
+          );
+          const resolved = sqlShop || firestoreShop;
+          if (!resolved) {
+            throw new Error('Impossible de charger le secrétariat.');
+          }
+          setShop(resolved);
           setDemoMode(false);
         } catch (err) {
           console.error('Erreur chargement secrétariat:', err);

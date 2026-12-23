@@ -56,6 +56,13 @@ import {
   updateShopSettings,
 } from '../lib/firebase';
 import {
+  sqlFetchPrintRecords,
+  sqlLoadOwnerSubscription,
+  sqlRedeemAccessCode,
+  sqlSavePrintRecord,
+  sqlUpdateOwnerShop,
+} from '../lib/sql-api';
+import {
   PLAN_META,
   SUB_STATUS_LABELS,
   SUPPORT_PHONES,
@@ -210,15 +217,18 @@ export function Dashboard({
     }).catch(() => {});
   }, [publicShopCard]);
 
-  // Charger l'historique Firestore pour un compte connecté
+  // Charger l'historique pour un compte connecté (Cloud SQL prioritaire)
   useEffect(() => {
     if (isDemo || !user) return;
     let active = true;
     setRecordsLoading(true);
-    fetchPrintRecords(user.uid, shop.id)
-      .then((list) => {
-        if (active) setRecords(list);
+    sqlFetchPrintRecords(200, 0)
+      .then((res) => {
+        if (active) setRecords(res.records);
       })
+      .catch(() => fetchPrintRecords(user.uid, shop.id).then((list) => {
+        if (active) setRecords(list);
+      }))
       .catch((err) => {
         console.error('Erreur chargement historique:', err);
       })
@@ -252,10 +262,15 @@ export function Dashboard({
         active = false;
       };
     }
-    loadOrCreateShopSubscription(currentShop)
+    sqlLoadOwnerSubscription()
       .then((sub) => {
         if (active) setSubscription(sub);
       })
+      .catch(() =>
+        loadOrCreateShopSubscription(currentShop).then((sub) => {
+          if (active) setSubscription(sub);
+        })
+      )
       .catch((err) => {
         console.error('Erreur chargement abonnement:', err);
       });
@@ -293,13 +308,24 @@ export function Dashboard({
           text: `Code ${cleaned} activé avec succès.`,
         });
       } else {
-        const currentSub = subscription || (await loadOrCreateShopSubscription(shop));
-        const result = await redeemAccessCodeAtomic(shop, currentSub, cleaned);
-        setSubscription(result.subscription);
+        let nextSub: PlatformSubscription;
+        try {
+          nextSub = await sqlRedeemAccessCode(cleaned);
+        } catch (sqlErr) {
+          // Si le code n'existe que dans l'ancien stockage, tenter Firestore
+          if (sqlErr instanceof Error && /introuvable/i.test(sqlErr.message)) {
+            const currentSub = subscription || (await loadOrCreateShopSubscription(shop));
+            const result = await redeemAccessCodeAtomic(shop, currentSub, cleaned);
+            nextSub = result.subscription;
+          } else {
+            throw sqlErr;
+          }
+        }
+        setSubscription(nextSub);
         setAccessCodeInput('');
         setRedeemFeedback({
           type: 'ok',
-          text: `Forfait ${PLAN_META[result.subscription.plan].label} activé jusqu’au ${formatShortDateFr(result.subscription.expiresAtIso)}.`,
+          text: `Forfait ${PLAN_META[nextSub.plan].label} activé jusqu’au ${formatShortDateFr(nextSub.expiresAtIso)}.`,
         });
       }
     } catch (err) {
@@ -397,7 +423,7 @@ export function Dashboard({
 
         const summary = job.files.map((f) => f.originalName).join(', ').slice(0, 200);
         if (!isDemo && user) {
-          const saved = await savePrintRecord(shop, {
+          const payload = {
             jobCode: job.jobCode,
             customerName: job.customerName,
             fileCount: Math.max(1, job.files.length),
@@ -408,10 +434,13 @@ export function Dashboard({
             sides: job.sides,
             finishing: job.finishing,
             amountFcfa: job.amountFcfa,
-            status: 'printed',
+            status: 'printed' as const,
             paymentMethod,
             source: job.source,
-          });
+          };
+          const saved = await sqlSavePrintRecord(payload).catch(() =>
+            savePrintRecord(shop, payload)
+          );
           setRecords((prev) => [saved, ...prev]);
         } else {
           setRecords((prev) => {
@@ -744,7 +773,21 @@ export function Dashboard({
           text: 'Paramètres appliqués à la démo en direct. Connectez-vous avec Google pour les sauvegarder durablement.',
         });
       } else {
-        const updated = await updateShopSettings(shop, draft);
+        const updated = await sqlUpdateOwnerShop({
+          name: draft.name,
+          city: draft.city,
+          district: draft.district,
+          pin: draft.pin,
+          phoneDisplay: draft.phoneDisplay,
+          autoDeleteAfterPrint: draft.autoDeleteAfterPrint,
+          bwA4Price: Number(draft.bwA4Price),
+          colorA4Price: Number(draft.colorA4Price),
+          bwA3Price: Number(draft.bwA3Price),
+          colorA3Price: Number(draft.colorA3Price),
+          idPhotoPrice: Number(draft.idPhotoPrice),
+          laminationPrice: Number(draft.laminationPrice),
+          bindingPrice: Number(draft.bindingPrice),
+        }).catch(() => updateShopSettings(shop, draft));
         onShopUpdated(updated);
         setSettingsFeedback({
           type: 'ok',

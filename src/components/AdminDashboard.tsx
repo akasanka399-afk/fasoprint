@@ -37,7 +37,16 @@ import {
   updateSubscriptionAdmin,
 } from '../lib/firebase';
 import {
+  sqlCreateAccessCodesBatchAdmin,
+  sqlCreateSubscriptionAdmin,
+  sqlFetchAccessCodesAdmin,
+  sqlFetchSubscriptionsAdmin,
+  sqlSetAccessCodeStatusAdmin,
+  sqlUpdateSubscriptionAdmin,
+} from '../lib/sql-api';
+import {
   CODE_STATUS_LABELS,
+  PLATFORM_ADMIN_EMAIL,
   PLAN_META,
   SUB_PAYMENT_LABELS,
   SUB_STATUS_LABELS,
@@ -68,9 +77,19 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [subscriptions, setSubscriptions] = useState<PlatformSubscription[]>([]);
+  const [subsTotal, setSubsTotal] = useState(0);
   const [codes, setCodes] = useState<AccessCode[]>([]);
+  const [codesTotal, setCodesTotal] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMoreSubs, setLoadingMoreSubs] = useState(false);
+  const [loadingMoreCodes, setLoadingMoreCodes] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
+
+  const useSqlAdmin =
+    !isDemo &&
+    !!user &&
+    (user.email || '').toLowerCase() === PLATFORM_ADMIN_EMAIL &&
+    user.emailVerified;
 
   const [subFilter, setSubFilter] = useState<'all' | SubscriptionStatus>('all');
   const [subSearch, setSubSearch] = useState('');
@@ -116,15 +135,30 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
         ]);
         const subJson = (await subRes.json()) as { subscriptions: PlatformSubscription[] };
         const codeJson = (await codeRes.json()) as { codes: AccessCode[] };
-        setSubscriptions(subJson.subscriptions || []);
-        setCodes(codeJson.codes || []);
+        const subs = subJson.subscriptions || [];
+        const codeList = codeJson.codes || [];
+        setSubscriptions(subs);
+        setSubsTotal(subs.length);
+        setCodes(codeList);
+        setCodesTotal(codeList.length);
+      } else if (useSqlAdmin) {
+        const [subData, codeData] = await Promise.all([
+          sqlFetchSubscriptionsAdmin({ limit: 50, offset: 0 }),
+          sqlFetchAccessCodesAdmin({ limit: 100, offset: 0 }),
+        ]);
+        setSubscriptions(subData.subscriptions);
+        setSubsTotal(subData.total);
+        setCodes(codeData.codes);
+        setCodesTotal(codeData.total);
       } else {
         const [subs, accessCodes] = await Promise.all([
           fetchAllSubscriptionsAdmin(),
           fetchAllAccessCodesAdmin(),
         ]);
         setSubscriptions(subs);
+        setSubsTotal(subs.length);
         setCodes(accessCodes);
+        setCodesTotal(accessCodes.length);
       }
     } catch (err) {
       setLoadError(
@@ -132,6 +166,42 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
       );
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleLoadMoreSubs = async () => {
+    if (!useSqlAdmin || loadingMoreSubs) return;
+    setLoadingMoreSubs(true);
+    try {
+      const next = await sqlFetchSubscriptionsAdmin({
+        limit: 50,
+        offset: subscriptions.length,
+      });
+      setSubscriptions((prev) => {
+        const seen = new Set(prev.map((s) => s.id));
+        return [...prev, ...next.subscriptions.filter((s) => !seen.has(s.id))];
+      });
+      setSubsTotal(next.total);
+    } finally {
+      setLoadingMoreSubs(false);
+    }
+  };
+
+  const handleLoadMoreCodes = async () => {
+    if (!useSqlAdmin || loadingMoreCodes) return;
+    setLoadingMoreCodes(true);
+    try {
+      const next = await sqlFetchAccessCodesAdmin({
+        limit: 100,
+        offset: codes.length,
+      });
+      setCodes((prev) => {
+        const seen = new Set(prev.map((c) => c.id));
+        return [...prev, ...next.codes.filter((c) => !seen.has(c.id))];
+      });
+      setCodesTotal(next.total);
+    } finally {
+      setLoadingMoreCodes(false);
     }
   };
 
@@ -233,6 +303,8 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
           body: JSON.stringify({ status: 'active', expiresAtIso: nextIso }),
         });
         if (!res.ok) throw new Error('Mise à jour échouée');
+      } else if (useSqlAdmin) {
+        await sqlUpdateSubscriptionAdmin(sub.id, { status: 'active', expiresAtIso: nextIso });
       } else {
         await updateSubscriptionAdmin(sub.id, { status: 'active', expiresAtIso: nextIso });
       }
@@ -256,6 +328,8 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status: nextStatus }),
         });
+      } else if (useSqlAdmin) {
+        await sqlUpdateSubscriptionAdmin(sub.id, { status: nextStatus });
       } else {
         await updateSubscriptionAdmin(sub.id, { status: nextStatus });
       }
@@ -277,6 +351,8 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ plan: nextPlan, monthlyPriceFcfa: nextPrice }),
         });
+      } else if (useSqlAdmin) {
+        await sqlUpdateSubscriptionAdmin(sub.id, { plan: nextPlan, monthlyPriceFcfa: nextPrice });
       } else {
         await updateSubscriptionAdmin(sub.id, { plan: nextPlan, monthlyPriceFcfa: nextPrice });
       }
@@ -343,6 +419,36 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
             setCodes((prev) => [...codeJson.codes!, ...prev]);
           }
         }
+      } else if (useSqlAdmin) {
+        const created = await sqlCreateSubscriptionAdmin({
+          shopName: subForm.shopName,
+          city: subForm.city,
+          district: subForm.district,
+          plan: subForm.plan,
+          durationDays: subForm.durationDays,
+          paymentMethod: subForm.paymentMethod,
+          lastCodeUsed: generatedCode,
+        });
+        setSubscriptions((prev) => [created, ...prev]);
+        setSubsTotal((t) => t + 1);
+
+        if (generatedCode) {
+          const createdCodes = await sqlCreateAccessCodesBatchAdmin([
+            {
+              code: generatedCode,
+              plan: subForm.plan,
+              durationDays: subForm.durationDays,
+              priceFcfa:
+                subForm.paymentMethod === 'free'
+                  ? 0
+                  : calculateCodePriceFcfa(subForm.plan, subForm.durationDays),
+              paymentMethod: subForm.paymentMethod,
+              note: `Inscription ${subForm.shopName}`,
+            },
+          ]);
+          setCodes((prev) => [...createdCodes, ...prev]);
+          setCodesTotal((t) => t + createdCodes.length);
+        }
       } else {
         const created = await createSubscriptionAdmin({
           shopName: subForm.shopName,
@@ -355,6 +461,7 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
           lastCodeUsed: generatedCode,
         });
         setSubscriptions((prev) => [created, ...prev]);
+        setSubsTotal((t) => t + 1);
 
         if (generatedCode) {
           const createdCodes = await createAccessCodesBatchAdmin(user.uid, [
@@ -371,6 +478,7 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
             },
           ]);
           setCodes((prev) => [...createdCodes, ...prev]);
+          setCodesTotal((t) => t + createdCodes.length);
         }
       }
 
@@ -438,11 +546,14 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
         const data = (await res.json()) as { codes?: AccessCode[]; error?: string };
         if (!res.ok || !data.codes) throw new Error(data.error || 'Génération impossible.');
         created = data.codes;
+      } else if (useSqlAdmin) {
+        created = await sqlCreateAccessCodesBatchAdmin(items);
       } else {
         created = await createAccessCodesBatchAdmin(user.uid, items);
       }
 
       setCodes((prev) => [...created, ...prev]);
+      setCodesTotal((t) => t + created.length);
       setJustGenerated(created);
       setActiveTab('codes');
     } catch (err) {
@@ -463,6 +574,11 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ status: nextStatus }),
         });
+      } else if (useSqlAdmin) {
+        await sqlSetAccessCodeStatusAdmin(
+          item.code,
+          nextStatus === 'available' ? 'available' : 'revoked'
+        );
       } else {
         await updateAccessCodeStatusAdmin(item.id, nextStatus);
       }
@@ -889,6 +1005,21 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
                           </tbody>
                         </table>
                       </div>
+                      {useSqlAdmin && subscriptions.length < subsTotal && (
+                        <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                          <span className="tabular-nums">
+                            {subscriptions.length} sur {subsTotal} abonnements affichés
+                          </span>
+                          <button
+                            type="button"
+                            disabled={loadingMoreSubs}
+                            onClick={handleLoadMoreSubs}
+                            className="px-3 py-1.5 font-medium text-[#1D4ED8] bg-[#EFF6FF] rounded-md hover:bg-blue-100 cursor-pointer disabled:opacity-50"
+                          >
+                            {loadingMoreSubs ? 'Chargement…' : 'Charger plus'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -1056,6 +1187,21 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
                           </tbody>
                         </table>
                       </div>
+                      {useSqlAdmin && codes.length < codesTotal && (
+                        <div className="px-4 py-3 border-t border-slate-100 flex items-center justify-between text-xs text-slate-500">
+                          <span className="tabular-nums">
+                            {codes.length} sur {codesTotal} codes affichés
+                          </span>
+                          <button
+                            type="button"
+                            disabled={loadingMoreCodes}
+                            onClick={handleLoadMoreCodes}
+                            className="px-3 py-1.5 font-medium text-[#1D4ED8] bg-[#EFF6FF] rounded-md hover:bg-blue-100 cursor-pointer disabled:opacity-50"
+                          >
+                            {loadingMoreCodes ? 'Chargement…' : 'Charger plus'}
+                          </button>
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>

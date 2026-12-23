@@ -6,6 +6,33 @@ import http from 'http';
 import multer from 'multer';
 import path from 'path';
 import { WebSocket, WebSocketServer } from 'ws';
+import {
+  requireAdmin,
+  requireAuth,
+  type AuthRequest,
+} from './src/middleware/auth.ts';
+import {
+  createAccessCodesBatchAdminSql,
+  createPrintRecordInSql,
+  createSubscriptionAdminSql,
+  getAdminStatsSql,
+  getOrCreateOwnerSubscriptionInSql,
+  getPublicShopByCodeFromSql,
+  listAccessCodesAdminSql,
+  listOwnerPrintRecords,
+  listSubscriptionsAdminSql,
+  redeemAccessCodeInSql,
+  revokeAccessCodeAdminSql,
+  setAccessCodeStatusAdminSql,
+  syncOrLoadOwnerShop,
+  updateOwnerShopInSql,
+  updatePrintRecordPaymentInSql,
+  updateSubscriptionAdminSql,
+  type PaymentKey,
+  type PlanKey,
+  type SubPayKey,
+  type SubStatusKey,
+} from './src/db/repository.ts';
 
 dotenv.config();
 
@@ -307,14 +334,20 @@ async function startServer() {
     res.json({ ok: true, shop: stored });
   });
 
-  app.get('/api/shops/:shopCode', (req, res) => {
+  app.get('/api/shops/:shopCode', async (req, res) => {
     const shopCode = sanitizeShopCode(req.params.shopCode);
-    const shop = shops.get(shopCode);
-    if (!shop) {
-      res.status(404).json({ error: 'Secrétariat introuvable.' });
+    const cached = shops.get(shopCode);
+    if (cached) {
+      res.json(cached);
       return;
     }
-    res.json(shop);
+    const fromSql = await getPublicShopByCodeFromSql(shopCode);
+    if (fromSql) {
+      shops.set(shopCode, fromSql);
+      res.json(fromSql);
+      return;
+    }
+    res.status(404).json({ error: 'Secrétariat introuvable.' });
   });
 
   app.get('/api/print-jobs', (req, res) => {
@@ -897,6 +930,375 @@ async function startServer() {
       subscription: existingSub || null,
     });
   });
+
+  // ---------- API sécurisée Cloud SQL (PostgreSQL + Drizzle ORM) ----------
+  app.post('/api/sql/shops/me', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const uid = req.user!.uid;
+      const email = req.user!.email ?? '';
+      const displayName = String(req.user!.name || req.body?.displayName || '').trim();
+      const seed = req.body?.initialShop as Record<string, unknown> | undefined;
+      const shop = await syncOrLoadOwnerShop(
+        uid,
+        email,
+        displayName,
+        seed
+          ? {
+              shopId: typeof seed.id === 'string' ? seed.id : undefined,
+              shopCode: typeof seed.shopCode === 'string' ? seed.shopCode : undefined,
+              name: typeof seed.name === 'string' ? seed.name : undefined,
+              city: typeof seed.city === 'string' ? seed.city : undefined,
+              district: typeof seed.district === 'string' ? seed.district : undefined,
+              pin: typeof seed.pin === 'string' ? seed.pin : undefined,
+              phoneDisplay:
+                typeof seed.phoneDisplay === 'string' ? seed.phoneDisplay : undefined,
+              autoDeleteAfterPrint:
+                typeof seed.autoDeleteAfterPrint === 'boolean'
+                  ? seed.autoDeleteAfterPrint
+                  : undefined,
+              bwA4Price: Number(seed.bwA4Price),
+              colorA4Price: Number(seed.colorA4Price),
+              bwA3Price: Number(seed.bwA3Price),
+              colorA3Price: Number(seed.colorA3Price),
+              idPhotoPrice: Number(seed.idPhotoPrice),
+              laminationPrice: Number(seed.laminationPrice),
+              bindingPrice: Number(seed.bindingPrice),
+            }
+          : undefined
+      );
+      shops.set(shop.shopCode, {
+        ownerId: shop.ownerId,
+        shopId: shop.id,
+        shopCode: shop.shopCode,
+        name: shop.name,
+        city: shop.city,
+        district: shop.district,
+        pin: shop.pin,
+        bwA4Price: shop.bwA4Price,
+        colorA4Price: shop.colorA4Price,
+        bwA3Price: shop.bwA3Price,
+        colorA3Price: shop.colorA3Price,
+        idPhotoPrice: shop.idPhotoPrice,
+        laminationPrice: shop.laminationPrice,
+        bindingPrice: shop.bindingPrice,
+      });
+      res.json({ shop });
+    } catch (error) {
+      console.error('SQL /shops/me failed:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Erreur serveur.',
+      });
+    }
+  });
+
+  app.patch('/api/sql/shops/me', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const updated = await updateOwnerShopInSql(req.user!.uid, req.body || {});
+      if (!updated) {
+        res.status(404).json({ error: 'Secrétariat introuvable.' });
+        return;
+      }
+      shops.set(updated.shopCode, {
+        ownerId: updated.ownerId,
+        shopId: updated.id,
+        shopCode: updated.shopCode,
+        name: updated.name,
+        city: updated.city,
+        district: updated.district,
+        pin: updated.pin,
+        bwA4Price: updated.bwA4Price,
+        colorA4Price: updated.colorA4Price,
+        bwA3Price: updated.bwA3Price,
+        colorA3Price: updated.colorA3Price,
+        idPhotoPrice: updated.idPhotoPrice,
+        laminationPrice: updated.laminationPrice,
+        bindingPrice: updated.bindingPrice,
+      });
+      res.json({ shop: updated });
+    } catch (error) {
+      console.error('SQL PATCH /shops/me failed:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Erreur serveur.',
+      });
+    }
+  });
+
+  app.get('/api/sql/records', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const limit = Number(req.query.limit || 100);
+      const offset = Number(req.query.offset || 0);
+      const data = await listOwnerPrintRecords(req.user!.uid, limit, offset);
+      res.json(data);
+    } catch (error) {
+      console.error('SQL GET /records failed:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Erreur serveur.',
+      });
+    }
+  });
+
+  app.post('/api/sql/records', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const record = await createPrintRecordInSql(req.user!.uid, req.body || {});
+      if (!record) {
+        res.status(404).json({ error: 'Secrétariat introuvable.' });
+        return;
+      }
+      res.status(201).json({ record });
+    } catch (error) {
+      console.error('SQL POST /records failed:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Erreur serveur.',
+      });
+    }
+  });
+
+  app.patch(
+    '/api/sql/records/:recordId/payment',
+    requireAuth,
+    async (req: AuthRequest, res) => {
+      try {
+        const paymentMethod = String(req.body?.paymentMethod || '') as PaymentKey;
+        const ok = await updatePrintRecordPaymentInSql(
+          req.user!.uid,
+          req.params.recordId,
+          paymentMethod
+        );
+        if (!ok) {
+          res.status(404).json({ error: 'Enregistrement introuvable.' });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (error) {
+        console.error('SQL PATCH /records/:id/payment failed:', error);
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Erreur serveur.',
+        });
+      }
+    }
+  );
+
+  app.get('/api/sql/subscriptions/me', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const subscription = await getOrCreateOwnerSubscriptionInSql(
+        req.user!.uid,
+        req.user!.email ?? '',
+        String(req.user!.name || '')
+      );
+      res.json({ subscription });
+    } catch (error) {
+      console.error('SQL GET /subscriptions/me failed:', error);
+      res.status(500).json({
+        error: error instanceof Error ? error.message : 'Erreur serveur.',
+      });
+    }
+  });
+
+  app.post('/api/sql/access-codes/redeem', requireAuth, async (req: AuthRequest, res) => {
+    try {
+      const subscription = await redeemAccessCodeInSql(
+        req.user!.uid,
+        req.user!.email ?? '',
+        String(req.user!.name || ''),
+        String(req.body?.code || '')
+      );
+      res.json({ subscription });
+    } catch (error) {
+      const message = error instanceof Error ? error.message : 'Activation impossible.';
+      const status = /introuvable/i.test(message)
+        ? 404
+        : /déjà utilisé|vient d’être/i.test(message)
+          ? 409
+          : /Format|révoqué/i.test(message)
+            ? 400
+            : 500;
+      res.status(status).json({ error: message });
+    }
+  });
+
+  app.get(
+    '/api/sql/admin/stats',
+    requireAuth,
+    requireAdmin,
+    async (_req: AuthRequest, res) => {
+      try {
+        const stats = await getAdminStatsSql();
+        res.json(stats);
+      } catch (error) {
+        console.error('SQL GET /admin/stats failed:', error);
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Erreur serveur.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/sql/admin/subscriptions',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthRequest, res) => {
+      try {
+        const data = await listSubscriptionsAdminSql({
+          limit: Number(req.query.limit || 50),
+          offset: Number(req.query.offset || 0),
+          search: String(req.query.search || ''),
+        });
+        res.json(data);
+      } catch (error) {
+        console.error('SQL GET /admin/subscriptions failed:', error);
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Erreur serveur.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sql/admin/subscriptions',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body as {
+          shopName?: string;
+          city?: string;
+          district?: string;
+          plan?: PlanKey;
+          durationDays?: number;
+          paymentMethod?: SubPayKey;
+          lastCodeUsed?: string;
+        };
+        const subscription = await createSubscriptionAdminSql(req.user!.uid, {
+          shopName: String(body.shopName || ''),
+          city: String(body.city || ''),
+          district: String(body.district || ''),
+          plan: (body.plan || 'pro') as PlanKey,
+          durationDays: Number(body.durationDays || 30),
+          paymentMethod: (body.paymentMethod || 'orange_money') as SubPayKey,
+          lastCodeUsed: body.lastCodeUsed,
+        });
+        res.status(201).json({ subscription });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : 'Création impossible.';
+        res.status(/Renseignez/i.test(message) ? 400 : 500).json({ error: message });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/sql/admin/subscriptions/:subId',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthRequest, res) => {
+      try {
+        const body = req.body as {
+          plan?: PlanKey;
+          status?: SubStatusKey;
+          monthlyPriceFcfa?: number;
+          paymentMethod?: SubPayKey;
+          expiresAtIso?: string;
+        };
+        const subscription = await updateSubscriptionAdminSql(req.params.subId, body);
+        if (!subscription) {
+          res.status(404).json({ error: 'Abonnement introuvable.' });
+          return;
+        }
+        res.json({ subscription });
+      } catch (error) {
+        console.error('SQL PATCH /admin/subscriptions failed:', error);
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Erreur serveur.',
+        });
+      }
+    }
+  );
+
+  app.get(
+    '/api/sql/admin/access-codes',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthRequest, res) => {
+      try {
+        const data = await listAccessCodesAdminSql({
+          limit: Number(req.query.limit || 100),
+          offset: Number(req.query.offset || 0),
+          status: String(req.query.status || ''),
+        });
+        res.json(data);
+      } catch (error) {
+        console.error('SQL GET /admin/access-codes failed:', error);
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Erreur serveur.',
+        });
+      }
+    }
+  );
+
+  app.post(
+    '/api/sql/admin/access-codes',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthRequest, res) => {
+      try {
+        const items = Array.isArray(req.body?.items) ? req.body.items.slice(0, 100) : [];
+        if (items.length === 0) {
+          res.status(400).json({ error: 'Aucun code à enregistrer.' });
+          return;
+        }
+        const codes = await createAccessCodesBatchAdminSql(req.user!.uid, items);
+        res.status(201).json({ codes });
+      } catch (error) {
+        console.error('SQL POST /admin/access-codes failed:', error);
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Erreur serveur.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/sql/admin/access-codes/:code',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthRequest, res) => {
+      try {
+        const nextStatus = req.body?.status === 'available' ? 'available' : 'revoked';
+        const code = await setAccessCodeStatusAdminSql(req.params.code, nextStatus);
+        if (!code) {
+          res.status(404).json({ error: 'Code modifiable introuvable.' });
+          return;
+        }
+        res.json({ code });
+      } catch (error) {
+        console.error('SQL PATCH /admin/access-codes/:code failed:', error);
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Erreur serveur.',
+        });
+      }
+    }
+  );
+
+  app.patch(
+    '/api/sql/admin/access-codes/:code/revoke',
+    requireAuth,
+    requireAdmin,
+    async (req: AuthRequest, res) => {
+      try {
+        const ok = await revokeAccessCodeAdminSql(req.params.code);
+        if (!ok) {
+          res.status(404).json({ error: 'Code disponible introuvable.' });
+          return;
+        }
+        res.json({ ok: true });
+      } catch (error) {
+        console.error('SQL PATCH /admin/access-codes/revoke failed:', error);
+        res.status(500).json({
+          error: error instanceof Error ? error.message : 'Erreur serveur.',
+        });
+      }
+    }
+  );
 
   // Gestion propre des erreurs multer
   app.use(
