@@ -307,6 +307,7 @@ function FasoPrintApp() {
         isDemo={!isAdminUser}
         onBack={navigateToHome}
         onLock={handleAdminLock}
+        onSignInAdmin={handleSignIn}
       />
     );
   }

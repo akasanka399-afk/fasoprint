@@ -70,9 +70,16 @@ interface AdminDashboardProps {
   isDemo: boolean;
   onBack: () => void;
   onLock: () => void;
+  onSignInAdmin?: () => void;
 }
 
-export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardProps) {
+export function AdminDashboard({
+  user,
+  isDemo,
+  onBack,
+  onLock,
+  onSignInAdmin,
+}: AdminDashboardProps) {
   const [activeTab, setActiveTab] = useState<AdminTab>('subscriptions');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -225,7 +232,7 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
   };
 
   const buildWhatsappMessage = (c: AccessCode) =>
-    `Bonjour, voici votre code d’accès FasoPrint (${PLAN_META[c.plan].label} · ${c.durationDays} jours) : ${c.code}. Ouvrez votre tableau de bord FasoPrint > Tarifs & Paramètres > Activer un code d’accès.`;
+    `Bonjour, voici votre code d’accès FasoPrint (${PLAN_META[c.plan].label} · ${c.durationDays} jours) : ${c.code}. Sur FasoPrint, cliquez sur « Entrer avec un code » pour ouvrir votre espace (ou Tarifs & Paramètres pour renouveler).`;
 
   const stats = useMemo(() => {
     const activeSubs = subscriptions.filter((s) => s.status === 'active');
@@ -773,7 +780,8 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
                 {activeTitle}
               </h1>
               <p className="text-[11px] text-slate-500 truncate">
-                Gestion des abonnements et licences prépayées{isDemo ? ' · Mode aperçu' : ''}
+                Gestion des abonnements et licences prépayées ·{' '}
+                {isDemo ? 'Mode aperçu temporaire' : 'Compte administrateur connecté'}
               </p>
             </div>
           </div>
@@ -808,6 +816,28 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
+          {isDemo && (
+            <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="space-y-0.5 text-sm text-amber-950">
+                <p className="font-semibold">
+                  Mode aperçu temporaire — codes non utilisables pour se connecter
+                </p>
+                <p className="text-xs text-amber-900 leading-relaxed">
+                  Connectez-vous avec votre compte Google administrateur pour créer de vrais secrétariats et générer des codes d’accès valides.
+                </p>
+              </div>
+              {onSignInAdmin && (
+                <button
+                  type="button"
+                  onClick={onSignInAdmin}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 text-xs font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  Connexion Google admin
+                </button>
+              )}
+            </div>
+          )}
+
           {/* KPI Row */}
           <div className="grid grid-cols-2 lg:grid-cols-4 bg-white border border-slate-200 rounded-xl divide-y lg:divide-y-0 lg:divide-x divide-slate-200">
             <div className="p-5">
@@ -1400,6 +1430,12 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
               </button>
             </div>
 
+            {isDemo && (
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                Mode aperçu : cet enregistrement ne sera pas sauvegardé durablement tant que vous n’êtes pas connecté avec votre compte Google administrateur.
+              </div>
+            )}
+
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
               <div className="sm:col-span-2 space-y-1.5">
                 <label className="text-xs font-medium text-slate-700 block">
@@ -1542,6 +1578,12 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
                 <X className="w-4 h-4" />
               </button>
             </div>
+
+            {isDemo && (
+              <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                Mode aperçu : les codes générés ici ne fonctionneront pas sur « Entrer avec un code ». Connectez-vous avec votre compte Google administrateur d’abord.
+              </div>
+            )}
 
             {justGenerated.length > 0 ? (
               <div className="space-y-4">

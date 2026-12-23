@@ -1156,7 +1156,7 @@ export async function signInWithAccessCodeInSql(
       const found = codeRows[0];
       if (!found) {
         throw new AccessCodeAuthError(
-          'Code d’accès introuvable. Vérifiez la saisie.',
+          'Code d’accès introuvable. Vérifiez la saisie ou assurez-vous que ce code a été généré depuis votre compte administrateur connecté.',
           404
         );
       }
