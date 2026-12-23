@@ -423,10 +423,21 @@ async function startServer() {
       res.status(404).json({ error: 'Ce fichier a été supprimé pour confidentialité.' });
       return;
     }
-    res.setHeader('Content-Type', file.mimeType);
+    const asciiName =
+      file.originalName
+        .replace(/[^\x20-\x7E]/g, '_')
+        .replace(/["\\;]/g, '_')
+        .trim()
+        .slice(0, 100) || 'document';
+    const encodedName = encodeURIComponent(file.originalName);
+    const disposition = req.query.download === '1' ? 'attachment' : 'inline';
+
+    res.setHeader('Content-Type', file.mimeType || 'application/octet-stream');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'no-store');
     res.setHeader(
       'Content-Disposition',
-      `inline; filename="${file.originalName.replace(/"/g, '')}"`
+      `${disposition}; filename="${asciiName}"; filename*=UTF-8''${encodedName}`
     );
     fs.createReadStream(file.diskPath).pipe(res);
   });

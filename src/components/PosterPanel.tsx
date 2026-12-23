@@ -131,7 +131,16 @@ export function PosterPanel({ shop, onOpenSenderPreview }: PosterPanelProps) {
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
             <button
               type="button"
-              onClick={() => window.print()}
+              onClick={() => {
+                document.body.dataset.printMode = 'poster';
+                const cleanup = () => {
+                  delete document.body.dataset.printMode;
+                  window.removeEventListener('afterprint', cleanup);
+                };
+                window.addEventListener('afterprint', cleanup);
+                window.print();
+                window.setTimeout(cleanup, 30000);
+              }}
               className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-sm font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] transition-colors whitespace-nowrap cursor-pointer"
             >
               <Printer className="w-4 h-4" />

@@ -10,6 +10,7 @@ import {
   HelpCircle,
   Inbox,
   KeyRound,
+  Loader2,
   LogOut,
   Menu,
   MessageCircle,
@@ -35,6 +36,7 @@ import {
   YAxis,
 } from 'recharts';
 import type {
+  LivePrintFile,
   LivePrintJob,
   PaymentMethod,
   PrintRecord,
@@ -137,6 +139,21 @@ export function Dashboard({
 
   const [selectedPayment, setSelectedPayment] = useState<PaymentMethod>('cash');
   const [actionBusyId, setActionBusyId] = useState<string | null>(null);
+  const [printingFileId, setPrintingFileId] = useState<string | null>(null);
+  const [printImageAsset, setPrintImageAsset] = useState<{
+    url: string;
+    name: string;
+    isBlob: boolean;
+  } | null>(null);
+  const [printNotice, setPrintNotice] = useState<{
+    type: 'info' | 'error';
+    text: string;
+    file?: LivePrintFile;
+  } | null>(null);
+  const pdfIframeRef = useRef<HTMLIFrameElement | null>(null);
+  const previewImgRef = useRef<HTMLImageElement | null>(null);
+  const printImgRef = useRef<HTMLImageElement | null>(null);
+  const activePrintCleanupRef = useRef<(() => void) | null>(null);
 
   // Formulaire paramètres
   const [draft, setDraft] = useState(shop);
@@ -460,26 +477,244 @@ export function Dashboard({
     }
   };
 
-  const handleOpenPrintFile = (url: string) => {
-    const iframe = document.createElement('iframe');
-    iframe.style.position = 'fixed';
-    iframe.style.right = '0';
-    iframe.style.bottom = '0';
-    iframe.style.width = '0';
-    iframe.style.height = '0';
-    iframe.style.border = '0';
-    iframe.src = url;
-    document.body.appendChild(iframe);
-    iframe.onload = () => {
-      try {
-        iframe.contentWindow?.focus();
-        iframe.contentWindow?.print();
-      } catch {
-        // Repli: l'utilisateur peut utiliser le bouton Aperçu
-      }
-      window.setTimeout(() => iframe.remove(), 60000);
+  const activePreviewFile = useMemo(() => {
+    if (!previewJob || previewJob.filesDeleted) return null;
+    return previewJob.files[previewFileIndex] || previewJob.files[0] || null;
+  }, [previewJob, previewFileIndex]);
+
+  useEffect(() => {
+    if (!activePreviewFile) return;
+    const isImage =
+      activePreviewFile.mimeType.startsWith('image/') ||
+      /\.(jpe?g|png|webp|gif)$/i.test(activePreviewFile.originalName);
+    if (isImage) {
+      setPrintImageAsset((prev) => {
+        if (prev?.isBlob) URL.revokeObjectURL(prev.url);
+        return { url: activePreviewFile.url, name: activePreviewFile.originalName, isBlob: false };
+      });
+    }
+  }, [activePreviewFile]);
+
+  useEffect(() => {
+    return () => {
+      activePrintCleanupRef.current?.();
     };
-  };
+  }, []);
+
+  const triggerMainWindowPrint = useCallback((mode: 'job' | 'poster', onDone?: () => void) => {
+    document.body.dataset.printMode = mode;
+    let cleaned = false;
+    const cleanup = () => {
+      if (cleaned) return;
+      cleaned = true;
+      delete document.body.dataset.printMode;
+      window.removeEventListener('afterprint', cleanup);
+      onDone?.();
+    };
+    window.addEventListener('afterprint', cleanup);
+    activePrintCleanupRef.current = cleanup;
+    window.setTimeout(cleanup, 60000);
+    window.print();
+  }, []);
+
+  const handleOpenPrintFile = useCallback(
+    async (file: LivePrintFile, options?: { fromPreview?: boolean }) => {
+      setPrintNotice(null);
+      const lowerName = file.originalName.toLowerCase();
+      const isPdf = file.mimeType === 'application/pdf' || lowerName.endsWith('.pdf');
+      const isImage =
+        file.mimeType.startsWith('image/') ||
+        /\.(jpe?g|png|webp|gif)$/i.test(lowerName);
+      const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent);
+
+      // 1) IMAGE : utiliser window.print() avec le conteneur dédié #printable-job
+      if (isImage) {
+        if (
+          options?.fromPreview &&
+          previewImgRef.current?.complete &&
+          previewImgRef.current.naturalWidth > 0 &&
+          printImageAsset?.url === file.url &&
+          printImgRef.current?.complete
+        ) {
+          try {
+            triggerMainWindowPrint('job');
+            setPrintNotice({
+              type: 'info',
+              text: `Fenêtre d’impression ouverte pour « ${file.originalName} ». Si rien ne s’affiche, utilisez « Ouvrir » ou « Télécharger ».`,
+              file,
+            });
+            return;
+          } catch {
+            // Repli ci-dessous
+          }
+        }
+
+        setPrintingFileId(file.id);
+        try {
+          const res = await fetch(file.url, { cache: 'no-store' });
+          if (!res.ok) {
+            throw new Error(
+              res.status === 404
+                ? 'Ce fichier a été supprimé ou n’est plus disponible sur le serveur.'
+                : 'Impossible de charger ce fichier pour l’impression.'
+            );
+          }
+          const blob = await res.blob();
+          const blobUrl = URL.createObjectURL(blob);
+
+          setPrintImageAsset((prev) => {
+            if (prev?.isBlob) URL.revokeObjectURL(prev.url);
+            return { url: blobUrl, name: file.originalName, isBlob: true };
+          });
+
+          await new Promise<void>((resolve, reject) => {
+            const img = new Image();
+            img.onload = () => resolve();
+            img.onerror = () => reject(new Error('Image illisible pour l’impression.'));
+            img.src = blobUrl;
+          });
+
+          // Laisser React peindre <img src={blobUrl} /> dans #printable-job
+          await new Promise<void>((resolve) =>
+            window.requestAnimationFrame(() => window.requestAnimationFrame(() => resolve()))
+          );
+
+          triggerMainWindowPrint('job', () => {
+            URL.revokeObjectURL(blobUrl);
+            setPrintImageAsset((curr) => (curr?.url === blobUrl ? null : curr));
+          });
+
+          setPrintNotice({
+            type: 'info',
+            text: `Fenêtre d’impression ouverte pour « ${file.originalName} ». Si la boîte de dialogue ne s’affiche pas, utilisez « Ouvrir » ou « Télécharger ».`,
+            file,
+          });
+        } catch (err) {
+          setPrintNotice({
+            type: 'error',
+            text:
+              err instanceof Error
+                ? err.message
+                : 'Impossible de lancer l’impression de cette image.',
+            file,
+          });
+        } finally {
+          setPrintingFileId(null);
+        }
+        return;
+      }
+
+      // 2) PDF : impression directe sur bureau ou ouverture/téléchargement sur mobile
+      if (isPdf) {
+        if (isMobile) {
+          setPrintNotice({
+            type: 'info',
+            text: `Sur téléphone, ouvrez ou téléchargez « ${file.originalName} » pour l’imprimer via votre imprimante ou service d’impression.`,
+            file,
+          });
+          return;
+        }
+
+        // Essai synchrone sur l'aperçu PDF déjà chargé (préserve le geste utilisateur)
+        if (options?.fromPreview && pdfIframeRef.current?.contentWindow) {
+          try {
+            pdfIframeRef.current.contentWindow.focus();
+            pdfIframeRef.current.contentWindow.print();
+            setPrintNotice({
+              type: 'info',
+              text: `Impression demandée pour « ${file.originalName} ». Si rien ne s’affiche, cliquez sur « Ouvrir » ou « Télécharger » puis imprimez (Ctrl+P).`,
+              file,
+            });
+            return;
+          } catch {
+            // Repli iframe blob ci-dessous
+          }
+        }
+
+        setPrintingFileId(file.id);
+        try {
+          const res = await fetch(file.url, { cache: 'no-store' });
+          if (!res.ok) {
+            throw new Error(
+              res.status === 404
+                ? 'Ce PDF a été supprimé ou n’est plus disponible sur le serveur.'
+                : 'Impossible de charger ce PDF pour l’impression.'
+            );
+          }
+          const rawBlob = await res.blob();
+          const pdfBlob =
+            rawBlob.type === 'application/pdf'
+              ? rawBlob
+              : new Blob([rawBlob], { type: 'application/pdf' });
+          const blobUrl = URL.createObjectURL(pdfBlob);
+
+          // Iframe plein écran quasi invisible (évite le blocage Chrome des iframes 0x0)
+          const iframe = document.createElement('iframe');
+          iframe.style.position = 'fixed';
+          iframe.style.inset = '0';
+          iframe.style.width = '100vw';
+          iframe.style.height = '100vh';
+          iframe.style.border = '0';
+          iframe.style.opacity = '0.01';
+          iframe.style.pointerEvents = 'none';
+          iframe.style.zIndex = '-1';
+          iframe.setAttribute('aria-hidden', 'true');
+
+          let removed = false;
+          const cleanupIframe = () => {
+            if (removed) return;
+            removed = true;
+            iframe.remove();
+            URL.revokeObjectURL(blobUrl);
+          };
+
+          iframe.onload = () => {
+            window.setTimeout(() => {
+              try {
+                iframe.contentWindow?.focus();
+                iframe.contentWindow?.print();
+              } catch {
+                setPrintNotice({
+                  type: 'error',
+                  text: `Votre navigateur bloque l’impression intégrée de « ${file.originalName} ». Cliquez sur « Ouvrir » ou « Télécharger » puis imprimez (Ctrl+P).`,
+                  file,
+                });
+              }
+              window.setTimeout(cleanupIframe, 60000);
+            }, 300);
+          };
+
+          iframe.src = blobUrl;
+          document.body.appendChild(iframe);
+          setPrintNotice({
+            type: 'info',
+            text: `Impression demandée pour « ${file.originalName} ». Si rien ne s’affiche, cliquez sur « Ouvrir » ou « Télécharger » puis imprimez (Ctrl+P).`,
+            file,
+          });
+        } catch (err) {
+          setPrintNotice({
+            type: 'error',
+            text:
+              err instanceof Error
+                ? err.message
+                : 'Impossible de lancer l’impression de ce PDF.',
+            file,
+          });
+        } finally {
+          setPrintingFileId(null);
+        }
+        return;
+      }
+
+      // 3) Autre type : proposer ouverture / téléchargement
+      setPrintNotice({
+        type: 'info',
+        text: `Ouvrez ou téléchargez « ${file.originalName} » pour l’imprimer.`,
+        file,
+      });
+    },
+    [printImageAsset?.url, triggerMainWindowPrint]
+  );
 
   const handleSaveSettings = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -888,6 +1123,49 @@ export function Dashboard({
         </header>
 
         <main className="flex-1 p-4 sm:p-6 lg:p-8 max-w-6xl w-full mx-auto space-y-6">
+          {printNotice && !previewJob && (
+            <div
+              className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 text-xs ${
+                printNotice.type === 'error'
+                  ? 'bg-red-50 border-red-200 text-red-800'
+                  : 'bg-[#EFF6FF] border-blue-200 text-slate-800'
+              }`}
+            >
+              <span className="leading-relaxed">{printNotice.text}</span>
+              <div className="flex items-center gap-2 shrink-0">
+                {printNotice.file && (
+                  <>
+                    <a
+                      href={printNotice.file.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-white border border-slate-200 text-slate-700 font-medium hover:bg-slate-50"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Ouvrir
+                    </a>
+                    <a
+                      href={`${printNotice.file.url}?download=1`}
+                      download={printNotice.file.originalName}
+                      className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md bg-[#1D4ED8] text-white font-medium hover:bg-[#1E40AF]"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      Télécharger
+                    </a>
+                  </>
+                )}
+                <button
+                  type="button"
+                  onClick={() => setPrintNotice(null)}
+                  aria-label="Fermer le message"
+                  className="p-1 rounded hover:bg-black/5 cursor-pointer"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ONGLET 1 : FILE D'IMPRESSION EN DIRECT */}
           {activeTab === 'queue' && (
             <div className="space-y-5">
@@ -1038,11 +1316,16 @@ export function Dashboard({
                                 {!job.filesDeleted && job.files[0] && (
                                   <button
                                     type="button"
-                                    onClick={() => handleOpenPrintFile(job.files[0].url)}
-                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] rounded-md hover:bg-[#1E40AF] cursor-pointer"
+                                    disabled={printingFileId === job.files[0].id}
+                                    onClick={() => handleOpenPrintFile(job.files[0])}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-white bg-[#1D4ED8] rounded-md hover:bg-[#1E40AF] cursor-pointer disabled:opacity-60"
                                   >
-                                    <Printer className="w-3.5 h-3.5" />
-                                    Imprimer
+                                    {printingFileId === job.files[0].id ? (
+                                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                                    ) : (
+                                      <Printer className="w-3.5 h-3.5" />
+                                    )}
+                                    {printingFileId === job.files[0].id ? 'Chargement…' : 'Imprimer'}
                                   </button>
                                 )}
                               </div>
@@ -1551,9 +1834,11 @@ export function Dashboard({
                       </div>
                     )}
                     {(() => {
-                      const activeFile = previewJob.files[previewFileIndex] || previewJob.files[0];
+                      const activeFile = activePreviewFile;
                       if (!activeFile) return null;
-                      const isPdf = activeFile.mimeType === 'application/pdf';
+                      const isPdf =
+                        activeFile.mimeType === 'application/pdf' ||
+                        activeFile.originalName.toLowerCase().endsWith('.pdf');
                       return (
                         <div className="flex-1 bg-white border border-slate-200 rounded-xl overflow-hidden flex flex-col">
                           <div className="px-4 py-2 border-b border-slate-100 flex items-center justify-between gap-2 text-xs text-slate-600">
@@ -1567,6 +1852,7 @@ export function Dashboard({
                           </div>
                           {isPdf ? (
                             <iframe
+                              ref={pdfIframeRef}
                               src={activeFile.url}
                               title={activeFile.originalName}
                               className="w-full h-[420px] bg-white"
@@ -1574,6 +1860,7 @@ export function Dashboard({
                           ) : (
                             <div className="p-4 flex items-center justify-center bg-slate-50 min-h-[300px]">
                               <img
+                                ref={previewImgRef}
                                 src={activeFile.url}
                                 alt={activeFile.originalName}
                                 className="max-h-[400px] max-w-full object-contain rounded"
@@ -1589,19 +1876,56 @@ export function Dashboard({
 
               {/* Panneau d'action / paiement */}
               <div className="lg:col-span-4 p-5 space-y-5 border-t lg:border-t-0 lg:border-l border-slate-200 bg-white">
-                {!previewJob.filesDeleted && previewJob.files[previewFileIndex] && (
-                  <button
-                    type="button"
-                    onClick={() =>
-                      handleOpenPrintFile(
-                        (previewJob.files[previewFileIndex] || previewJob.files[0]).url
-                      )
-                    }
-                    className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[#1D4ED8] text-white text-sm font-medium hover:bg-[#1E40AF] cursor-pointer"
-                  >
-                    <Printer className="w-4 h-4" />
-                    Lancer l’impression
-                  </button>
+                {activePreviewFile && (
+                  <div className="space-y-2">
+                    <button
+                      type="button"
+                      disabled={printingFileId === activePreviewFile.id}
+                      onClick={() =>
+                        handleOpenPrintFile(activePreviewFile, { fromPreview: true })
+                      }
+                      className="w-full h-11 inline-flex items-center justify-center gap-2 rounded-lg bg-[#1D4ED8] text-white text-sm font-medium hover:bg-[#1E40AF] cursor-pointer disabled:opacity-60"
+                    >
+                      {printingFileId === activePreviewFile.id ? (
+                        <Loader2 className="w-4 h-4 animate-spin" />
+                      ) : (
+                        <Printer className="w-4 h-4" />
+                      )}
+                      {printingFileId === activePreviewFile.id
+                        ? 'Préparation…'
+                        : 'Lancer l’impression'}
+                    </button>
+                    <div className="grid grid-cols-2 gap-2">
+                      <a
+                        href={activePreviewFile.url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="h-9 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Ouvrir
+                      </a>
+                      <a
+                        href={`${activePreviewFile.url}?download=1`}
+                        download={activePreviewFile.originalName}
+                        className="h-9 inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-200 text-xs font-medium text-slate-700 hover:bg-slate-50"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Télécharger
+                      </a>
+                    </div>
+                    {printNotice && (
+                      <div
+                        className={`rounded-lg border px-3 py-2 text-[11px] leading-relaxed ${
+                          printNotice.type === 'error'
+                            ? 'bg-red-50 border-red-200 text-red-700'
+                            : 'bg-[#EFF6FF] border-blue-200 text-slate-700'
+                        }`}
+                      >
+                        {printNotice.text}
+                      </div>
+                    )}
+                  </div>
                 )}
 
                 <div className="space-y-2.5 pt-2 border-t border-slate-100">
@@ -1685,6 +2009,17 @@ export function Dashboard({
       )}
 
       {helpOpen && <HelpModal onClose={() => setHelpOpen(false)} />}
+
+      {/* Zone dédiée à l'impression directe des images client */}
+      <div id="printable-job" aria-hidden="true">
+        {printImageAsset && (
+          <img
+            ref={printImgRef}
+            src={printImageAsset.url}
+            alt={printImageAsset.name}
+          />
+        )}
+      </div>
     </div>
   );
 }
