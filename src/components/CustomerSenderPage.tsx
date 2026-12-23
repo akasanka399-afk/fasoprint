@@ -259,9 +259,12 @@ export function CustomerSenderPage({
   };
 
   const handleFileInputChange = (e: ChangeEvent<HTMLInputElement>) => {
-    const picked = e.currentTarget.files ? Array.from(e.currentTarget.files) : [];
+    const input = e.currentTarget;
+    const picked = input.files ? Array.from(input.files) : [];
     handleFilesAdded(picked);
-    e.currentTarget.value = '';
+    window.setTimeout(() => {
+      input.value = '';
+    }, 0);
   };
 
   const handleRemoveFile = (id: string) => {
@@ -574,11 +577,8 @@ export function CustomerSenderPage({
                     accept="image/*"
                     capture="environment"
                     aria-label="Prendre une photo avec la caméra"
-                    onClick={(e) => {
-                      e.currentTarget.value = '';
-                    }}
                     onChange={handleFileInputChange}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 text-[0px] file:absolute file:inset-0 file:w-full file:h-full file:cursor-pointer file:border-0 file:bg-transparent"
                   />
                 </div>
 
@@ -594,11 +594,8 @@ export function CustomerSenderPage({
                     accept="image/*"
                     multiple
                     aria-label="Choisir des photos dans la galerie"
-                    onClick={(e) => {
-                      e.currentTarget.value = '';
-                    }}
                     onChange={handleFileInputChange}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 text-[0px] file:absolute file:inset-0 file:w-full file:h-full file:cursor-pointer file:border-0 file:bg-transparent"
                   />
                 </div>
 
@@ -614,40 +611,34 @@ export function CustomerSenderPage({
                     accept=".pdf,application/pdf"
                     multiple
                     aria-label="Choisir un fichier PDF"
-                    onClick={(e) => {
-                      e.currentTarget.value = '';
-                    }}
                     onChange={handleFileInputChange}
-                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                    className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 text-[0px] file:absolute file:inset-0 file:w-full file:h-full file:cursor-pointer file:border-0 file:bg-transparent"
                   />
                 </div>
               </div>
 
-              {/* Sélecteur universel sans filtre accept (compatibilité maximale Android / WebView / ordinateur) */}
+              {/* Sélecteur natif visible sans masque ni filtre (garantit le fonctionnement sur tous les appareils et WebViews) */}
               <div
-                className={`relative isolate overflow-hidden rounded-xl border border-dashed px-4 py-3 transition-colors ${
+                className={`rounded-xl border border-dashed p-3 transition-colors ${
                   isDragging
-                    ? 'border-[#1D4ED8] bg-blue-50 text-[#1D4ED8]'
-                    : 'border-slate-300 bg-white text-slate-700 hover:border-[#1D4ED8] hover:text-[#1D4ED8]'
+                    ? 'border-[#1D4ED8] bg-blue-50'
+                    : 'border-slate-300 bg-white'
                 }`}
               >
-                <div className="flex items-center justify-center gap-2 text-xs sm:text-sm font-medium pointer-events-none select-none">
-                  <Upload className="w-4 h-4 shrink-0" />
+                <div className="flex items-center gap-2 text-xs font-medium text-slate-700 mb-2">
+                  <Upload className="w-4 h-4 text-[#1D4ED8] shrink-0" />
                   <span>
                     {isDragging
                       ? 'Déposez vos fichiers ici'
-                      : 'Ou parcourir tous les fichiers (photo ou PDF)'}
+                      : 'Sélection directe (photo ou PDF)'}
                   </span>
                 </div>
                 <input
                   type="file"
                   multiple
-                  aria-label="Parcourir tous les fichiers sur votre appareil"
-                  onClick={(e) => {
-                    e.currentTarget.value = '';
-                  }}
+                  aria-label="Sélectionner des photos ou PDF directement sur votre appareil"
                   onChange={handleFileInputChange}
-                  className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                  className="block w-full text-xs text-slate-600 cursor-pointer file:mr-3 file:rounded-lg file:border-0 file:bg-[#1D4ED8] file:px-3.5 file:py-2 file:text-xs file:font-semibold file:text-white file:cursor-pointer hover:file:bg-[#1E40AF]"
                 />
               </div>
 
@@ -659,6 +650,15 @@ export function CustomerSenderPage({
                 <div className="p-3 rounded-lg bg-amber-50 border border-amber-200 text-xs text-amber-900 leading-relaxed">
                   {fileNotice}
                 </div>
+              )}
+
+              {selectedFiles.length > 0 && (
+                <p className="text-xs font-medium text-emerald-700 flex items-center gap-1.5">
+                  <CheckCircle2 className="w-4 h-4 shrink-0" />
+                  {selectedFiles.length === 1
+                    ? '1 fichier ajouté — prêt à envoyer'
+                    : `${selectedFiles.length} fichiers ajoutés — prêts à envoyer`}
+                </p>
               )}
 
               {selectedFiles.length > 0 && (
@@ -722,11 +722,8 @@ export function CustomerSenderPage({
                         accept="image/*"
                         multiple
                         aria-label="Ajouter une photo"
-                        onClick={(e) => {
-                          e.currentTarget.value = '';
-                        }}
                         onChange={handleFileInputChange}
-                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 text-[0px] file:absolute file:inset-0 file:w-full file:h-full file:cursor-pointer file:border-0 file:bg-transparent"
                       />
                     </div>
                   )}
@@ -741,11 +738,8 @@ export function CustomerSenderPage({
                         accept=".pdf,application/pdf"
                         multiple
                         aria-label="Ajouter un PDF"
-                        onClick={(e) => {
-                          e.currentTarget.value = '';
-                        }}
                         onChange={handleFileInputChange}
-                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10"
+                        className="absolute inset-0 w-full h-full opacity-0 cursor-pointer z-10 text-[0px] file:absolute file:inset-0 file:w-full file:h-full file:cursor-pointer file:border-0 file:bg-transparent"
                       />
                     </div>
                   )}
