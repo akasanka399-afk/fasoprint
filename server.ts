@@ -219,6 +219,14 @@ setInterval(() => {
 }, 5 * 60 * 1000).unref();
 
 const ALLOWED_EXTENSIONS = ['.pdf', '.jpg', '.jpeg', '.png', '.webp', '.heic', '.heif'];
+const GENERIC_BINARY_MIMES = new Set([
+  '',
+  'application/octet-stream',
+  'binary/octet-stream',
+  'application/binary',
+  'application/x-download',
+  'application/download',
+]);
 const MIME_TO_EXT: Record<string, string> = {
   'application/pdf': '.pdf',
   'application/x-pdf': '.pdf',
@@ -241,16 +249,32 @@ const EXT_TO_MIME: Record<string, string> = {
   '.heif': 'image/heif',
 };
 
+function normalizeMime(mimetype: string | undefined): string {
+  return String(mimetype || '')
+    .toLowerCase()
+    .split(';')[0]
+    .trim();
+}
+
 function resolveSafeExt(originalname: string, mimetype: string): string | null {
   const rawExt = path.extname(originalname || '').toLowerCase().slice(0, 8);
   if (ALLOWED_EXTENSIONS.includes(rawExt)) return rawExt;
-  const normalizedMime = String(mimetype || '').toLowerCase().trim();
+  const normalizedMime = normalizeMime(mimetype);
   if (MIME_TO_EXT[normalizedMime]) return MIME_TO_EXT[normalizedMime];
   return null;
 }
 
 const storage = multer.diskStorage({
-  destination: (_req, _file, cb) => cb(null, UPLOAD_DIR),
+  destination: (_req, _file, cb) => {
+    try {
+      if (!fs.existsSync(UPLOAD_DIR)) {
+        fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+      }
+      cb(null, UPLOAD_DIR);
+    } catch (err) {
+      cb(err as Error, UPLOAD_DIR);
+    }
+  },
   filename: (_req, file, cb) => {
     const safeExt = resolveSafeExt(file.originalname, file.mimetype) || '.bin';
     cb(null, `${crypto.randomUUID()}${safeExt}`);
@@ -264,12 +288,11 @@ const upload = multer({
     files: 10,
   },
   fileFilter: (_req, file, cb) => {
-    const normalizedMime = String(file.mimetype || '').toLowerCase().trim();
+    const normalizedMime = normalizeMime(file.mimetype);
     const rawExt = path.extname(file.originalname || '').toLowerCase().slice(0, 8);
     const mimeAllowed = normalizedMime in MIME_TO_EXT;
     const extFallbackAllowed =
-      (!normalizedMime || normalizedMime === 'application/octet-stream') &&
-      ALLOWED_EXTENSIONS.includes(rawExt);
+      GENERIC_BINARY_MIMES.has(normalizedMime) && ALLOWED_EXTENSIONS.includes(rawExt);
 
     if (mimeAllowed || extFallbackAllowed) {
       cb(null, true);
@@ -400,101 +423,127 @@ async function startServer() {
     res.json({ jobs: list });
   });
 
-  app.post('/api/print-jobs', upload.array('files', 10), (req, res) => {
+  app.post('/api/print-jobs', upload.array('files', 10), async (req, res) => {
     const uploadedFiles = (req.files as Express.Multer.File[]) || [];
-    if (uploadedFiles.length === 0) {
-      res.status(400).json({ error: 'Ajoutez au moins une photo ou un document PDF.' });
-      return;
-    }
-
-    const shopCode = sanitizeShopCode(req.body.shopCode || DEMO_CODE);
-    const shop = shops.get(shopCode);
-    if (!shop) {
+    const cleanupUploadedFiles = () => {
       for (const f of uploadedFiles) {
-        if (fs.existsSync(f.path)) fs.unlinkSync(f.path);
+        try {
+          if (f.path && fs.existsSync(f.path)) fs.unlinkSync(f.path);
+        } catch {
+          // Ignorer si déjà supprimé
+        }
       }
-      res.status(404).json({ error: 'Code secrétariat invalide.' });
-      return;
-    }
-
-    const copies = Math.max(1, Math.min(500, Number(req.body.copies || 1)));
-    const colorMode: 'bw' | 'color' = req.body.colorMode === 'color' ? 'color' : 'bw';
-    const paperFormat: 'A4' | 'A3' | 'ID' =
-      req.body.paperFormat === 'A3'
-        ? 'A3'
-        : req.body.paperFormat === 'ID'
-          ? 'ID'
-          : 'A4';
-    const sides: 'single' | 'duplex' = req.body.sides === 'duplex' ? 'duplex' : 'single';
-    const finishing: 'none' | 'lamination' | 'binding' =
-      req.body.finishing === 'lamination'
-        ? 'lamination'
-        : req.body.finishing === 'binding'
-          ? 'binding'
-          : 'none';
-    const customerName =
-      String(req.body.customerName || '').trim().slice(0, 60) || 'Client au comptoir';
-    const source: 'qr' | 'counter' = req.body.source === 'counter' ? 'counter' : 'qr';
-
-    const storedFiles: StoredFile[] = uploadedFiles.map((f) => {
-      const id = crypto.randomUUID();
-      const safeExt = resolveSafeExt(f.originalname, f.mimetype) || '';
-      const normalizedMime =
-        EXT_TO_MIME[safeExt] ||
-        (f.mimetype && f.mimetype !== 'application/octet-stream'
-          ? f.mimetype
-          : 'application/octet-stream');
-      const stored: StoredFile = {
-        id,
-        originalName: path.basename(f.originalname || `document${safeExt}`).slice(0, 120),
-        mimeType: normalizedMime,
-        sizeBytes: f.size,
-        diskPath: f.path,
-        url: `/api/files/${id}`,
-        deleted: false,
-      };
-      fileIndex.set(id, stored);
-      return stored;
-    });
-
-    jobSeq += 1;
-    const now = new Date();
-    const job: StoredJob = {
-      id: `job_${crypto.randomUUID()}`,
-      jobCode: `#${jobSeq}`,
-      shopCode,
-      pin: shop.pin,
-      customerName,
-      copies,
-      colorMode,
-      paperFormat,
-      sides,
-      finishing,
-      estimatedPages: storedFiles.length * copies,
-      amountFcfa: calculateServerPrice(
-        {
-          fileCount: storedFiles.length,
-          copies,
-          colorMode,
-          paperFormat,
-          sides,
-          finishing,
-        },
-        shop
-      ),
-      status: 'queued',
-      paymentMethod: 'unpaid',
-      source,
-      files: storedFiles,
-      filesDeleted: false,
-      createdAt: now.toISOString(),
-      updatedAt: now.toISOString(),
-      expiresAt: new Date(now.getTime() + JOB_TTL_MS).toISOString(),
     };
 
-    jobs.set(job.id, job);
-    broadcastToRoom(shopCode, { type: 'job:created', job: publicJob(job) });
-    res.status(201).json({ job: publicJob(job) });
+    try {
+      if (uploadedFiles.length === 0) {
+        res.status(400).json({ error: 'Ajoutez au moins une photo ou un document PDF.' });
+        return;
+      }
+
+      const shopCode = sanitizeShopCode(req.body.shopCode || DEMO_CODE);
+      let shop = shops.get(shopCode);
+      if (!shop) {
+        const fromSql = await getPublicShopByCodeFromSql(shopCode);
+        if (fromSql) {
+          shops.set(shopCode, fromSql);
+          shop = fromSql;
+        }
+      }
+      if (!shop) {
+        cleanupUploadedFiles();
+        res.status(404).json({
+          error: 'Secrétariat introuvable. Rechargez la page ou rescannez le QR code.',
+        });
+        return;
+      }
+
+      const copies = Math.max(1, Math.min(500, Number(req.body.copies || 1)));
+      const colorMode: 'bw' | 'color' = req.body.colorMode === 'color' ? 'color' : 'bw';
+      const paperFormat: 'A4' | 'A3' | 'ID' =
+        req.body.paperFormat === 'A3'
+          ? 'A3'
+          : req.body.paperFormat === 'ID'
+            ? 'ID'
+            : 'A4';
+      const sides: 'single' | 'duplex' = req.body.sides === 'duplex' ? 'duplex' : 'single';
+      const finishing: 'none' | 'lamination' | 'binding' =
+        req.body.finishing === 'lamination'
+          ? 'lamination'
+          : req.body.finishing === 'binding'
+            ? 'binding'
+            : 'none';
+      const customerName =
+        String(req.body.customerName || '').trim().slice(0, 60) || 'Client au comptoir';
+      const source: 'qr' | 'counter' = req.body.source === 'counter' ? 'counter' : 'qr';
+
+      const storedFiles: StoredFile[] = uploadedFiles.map((f) => {
+        const id = crypto.randomUUID();
+        const safeExt = resolveSafeExt(f.originalname, f.mimetype) || '';
+        const cleanMime = normalizeMime(f.mimetype);
+        const normalizedMime =
+          EXT_TO_MIME[safeExt] ||
+          (cleanMime && !GENERIC_BINARY_MIMES.has(cleanMime)
+            ? cleanMime
+            : 'application/octet-stream');
+        const stored: StoredFile = {
+          id,
+          originalName: path.basename(f.originalname || `document${safeExt}`).slice(0, 120),
+          mimeType: normalizedMime,
+          sizeBytes: f.size,
+          diskPath: f.path,
+          url: `/api/files/${id}`,
+          deleted: false,
+        };
+        fileIndex.set(id, stored);
+        return stored;
+      });
+
+      jobSeq += 1;
+      const now = new Date();
+      const job: StoredJob = {
+        id: `job_${crypto.randomUUID()}`,
+        jobCode: `#${jobSeq}`,
+        shopCode,
+        pin: shop.pin,
+        customerName,
+        copies,
+        colorMode,
+        paperFormat,
+        sides,
+        finishing,
+        estimatedPages: storedFiles.length * copies,
+        amountFcfa: calculateServerPrice(
+          {
+            fileCount: storedFiles.length,
+            copies,
+            colorMode,
+            paperFormat,
+            sides,
+            finishing,
+          },
+          shop
+        ),
+        status: 'queued',
+        paymentMethod: 'unpaid',
+        source,
+        files: storedFiles,
+        filesDeleted: false,
+        createdAt: now.toISOString(),
+        updatedAt: now.toISOString(),
+        expiresAt: new Date(now.getTime() + JOB_TTL_MS).toISOString(),
+      };
+
+      jobs.set(job.id, job);
+      broadcastToRoom(shopCode, { type: 'job:created', job: publicJob(job) });
+      res.status(201).json({ job: publicJob(job) });
+    } catch (error) {
+      cleanupUploadedFiles();
+      console.error('POST /api/print-jobs failed:', error);
+      res.status(500).json({
+        error: 'Erreur serveur pendant l’enregistrement du fichier. Réessayez.',
+      });
+    }
   });
 
   app.get('/api/files/:fileId', (req, res) => {
@@ -1505,7 +1554,9 @@ async function startServer() {
       res: express.Response,
       _next: express.NextFunction
     ) => {
+      if (res.headersSent) return;
       if (err) {
+        console.error('Upload/API error:', err.code || '', err.message);
         if (err.code === 'LIMIT_FILE_SIZE') {
           res.status(413).json({
             error: 'Un fichier dépasse la taille maximale autorisée (20 Mo).',

@@ -42,8 +42,17 @@ interface SelectedFileItem {
 
 const MAX_FILES = 10;
 const MAX_FILE_SIZE_BYTES = 20 * 1024 * 1024;
+const MAX_TOTAL_UPLOAD_BYTES = 25 * 1024 * 1024;
 const ALLOWED_EXT_REGEX = /\.(pdf|jpe?g|png|webp|heic|heif)$/i;
 const PREVIEWABLE_IMAGE_EXT_REGEX = /\.(jpe?g|png|webp)$/i;
+const GENERIC_BINARY_MIME_TYPES = new Set([
+  '',
+  'application/octet-stream',
+  'binary/octet-stream',
+  'application/binary',
+  'application/x-download',
+  'application/download',
+]);
 const ALLOWED_MIME_TYPES = new Set([
   'application/pdf',
   'application/x-pdf',
@@ -56,6 +65,37 @@ const ALLOWED_MIME_TYPES = new Set([
   'image/heic',
   'image/heif',
 ]);
+
+function normalizeMime(mime: string | undefined): string {
+  return String(mime || '')
+    .toLowerCase()
+    .split(';')[0]
+    .trim();
+}
+
+function buildSafeFileName(file: File, idx: number): string {
+  const mime = normalizeMime(file.type);
+  const fallbackExt =
+    mime === 'application/pdf' || mime === 'application/x-pdf'
+      ? '.pdf'
+      : mime === 'image/png' || mime === 'image/x-png'
+        ? '.png'
+        : mime === 'image/webp'
+          ? '.webp'
+          : mime === 'image/heic'
+            ? '.heic'
+            : mime === 'image/heif'
+              ? '.heif'
+              : '.jpg';
+  const cleaned = String(file.name || '')
+    .trim()
+    .replace(/[/\\:*?"<>|\r\n]+/g, '_');
+  if (!cleaned) return `document-${idx + 1}${fallbackExt}`;
+  if (!ALLOWED_EXT_REGEX.test(cleaned)) {
+    return `${cleaned}${fallbackExt}`;
+  }
+  return cleaned;
+}
 
 export function CustomerSenderPage({
   shopCode,
@@ -161,11 +201,11 @@ export function CustomerSenderPage({
         skippedLimit += 1;
         continue;
       }
-      const mime = (file.type || '').toLowerCase().trim();
+      const mime = normalizeMime(file.type);
       const name = file.name || '';
       const validByMime = ALLOWED_MIME_TYPES.has(mime);
       const validByExt =
-        (!mime || mime === 'application/octet-stream') && ALLOWED_EXT_REGEX.test(name);
+        GENERIC_BINARY_MIME_TYPES.has(mime) && ALLOWED_EXT_REGEX.test(name);
       if (!validByMime && !validByExt) {
         skippedFormat += 1;
         continue;
@@ -252,7 +292,16 @@ export function CustomerSenderPage({
     setSubmitting(true);
     setSubmitError(null);
 
-    try {
+    const totalBytes = selectedFiles.reduce((sum, item) => sum + item.file.size, 0);
+    if (totalBytes > MAX_TOTAL_UPLOAD_BYTES) {
+      setSubmitting(false);
+      setSubmitError(
+        'Le poids total dépasse 25 Mo. Envoyez vos fichiers en deux fois.'
+      );
+      return;
+    }
+
+    const sendRequest = async () => {
       const formData = new FormData();
       formData.append('shopCode', shop.shopCode);
       formData.append('copies', String(copies));
@@ -263,26 +312,32 @@ export function CustomerSenderPage({
       formData.append('customerName', customerName.trim() || 'Client');
       formData.append('source', 'qr');
       selectedFiles.forEach((item, idx) => {
-        const fallbackExt =
-          item.file.type === 'application/pdf'
-            ? '.pdf'
-            : item.file.type === 'image/png'
-              ? '.png'
-              : item.file.type === 'image/webp'
-                ? '.webp'
-                : item.file.type === 'image/heic'
-                  ? '.heic'
-                  : '.jpg';
-        const safeFileName = item.file.name?.trim() || `document-${idx + 1}${fallbackExt}`;
-        formData.append('files', item.file, safeFileName);
+        formData.append('files', item.file, buildSafeFileName(item.file, idx));
       });
-
-      const res = await fetch('/api/print-jobs', {
+      return fetch('/api/print-jobs', {
         method: 'POST',
         body: formData,
       });
-      const contentType = res.headers.get('content-type') || '';
-      const data = contentType.includes('application/json')
+    };
+
+    try {
+      let res = await sendRequest();
+
+      // Si le serveur a redémarré ou ne connaît pas encore ce secrétariat en mémoire, resynchroniser et retenter une fois
+      if (res.status === 404) {
+        const synced = await fetch('/api/shops/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(shop),
+        }).catch(() => null);
+        if (synced?.ok) {
+          res = await sendRequest();
+        }
+      }
+
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      const isJson = contentType.includes('application/json');
+      const data = isJson
         ? ((await res.json().catch(() => ({}))) as { job?: LivePrintJob; error?: string })
         : {};
       if (!res.ok || !data.job) {
@@ -293,7 +348,19 @@ export function CustomerSenderPage({
         if (res.status === 502 || res.status === 503 || res.status === 504) {
           throw new Error('Serveur momentanément indisponible. Réessayez dans quelques secondes.');
         }
-        throw new Error('Échec de l’envoi des fichiers. Réessayez.');
+        if (res.status === 404 || res.status === 405) {
+          throw new Error(
+            `Service d’envoi introuvable (code ${res.status}). Rechargez ou republiez l’application.`
+          );
+        }
+        if (!isJson && contentType.includes('text/html')) {
+          throw new Error(
+            `Réponse inattendue du serveur (HTML, code ${res.status}). Rechargez ou republiez l’application.`
+          );
+        }
+        throw new Error(
+          `Échec de l’envoi des fichiers (code ${res.status}). Réessayez.`
+        );
       }
       setSentJob(data.job);
       onJobSent?.(data.job);
