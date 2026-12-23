@@ -148,13 +148,28 @@ export async function signOutAccount() {
   return signOut(auth);
 }
 
+let customSessionToken: string | null = null;
+
+export function setCustomSessionToken(token: string | null): void {
+  customSessionToken = token;
+}
+
+export function getCustomSessionToken(): string | null {
+  return customSessionToken;
+}
+
 export async function authFetch(input: string, init: RequestInit = {}): Promise<Response> {
   await auth.authStateReady();
   const user = auth.currentUser;
-  if (!user) {
+  let token: string | null = null;
+  if (user) {
+    token = await user.getIdToken();
+  } else if (customSessionToken) {
+    token = customSessionToken;
+  }
+  if (!token) {
     throw new Error('Connexion requise.');
   }
-  const token = await user.getIdToken();
   const headers = new Headers(init.headers);
   headers.set('Authorization', `Bearer ${token}`);
   if (typeof init.body === 'string' && !headers.has('Content-Type')) {

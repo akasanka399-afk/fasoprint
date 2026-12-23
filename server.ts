@@ -12,6 +12,7 @@ import {
   type AuthRequest,
 } from './src/middleware/auth.ts';
 import {
+  AccessCodeAuthError,
   createAccessCodesBatchAdminSql,
   createPosSalesBatchInSql,
   createPrintRecordInSql,
@@ -27,6 +28,7 @@ import {
   redeemAccessCodeInSql,
   revokeAccessCodeAdminSql,
   setAccessCodeStatusAdminSql,
+  signInWithAccessCodeInSql,
   syncOrLoadOwnerShop,
   updateOwnerShopInSql,
   updatePrintRecordPaymentInSql,
@@ -37,6 +39,7 @@ import {
   type SubPayKey,
   type SubStatusKey,
 } from './src/db/repository.ts';
+import { createCodeSessionToken } from './src/lib/session-token.ts';
 
 dotenv.config();
 
@@ -933,6 +936,88 @@ async function startServer() {
       code: entry,
       subscription: existingSub || null,
     });
+  });
+
+  // ---------- Connexion par code d'accès délivré par l'administration ----------
+  const codeAuthAttempts = new Map<string, { count: number; resetAt: number }>();
+  const CODE_AUTH_WINDOW_MS = 10 * 60 * 1000;
+  const CODE_AUTH_MAX_ATTEMPTS = 12;
+
+  app.post('/api/auth/access-code', async (req, res) => {
+    const ip =
+      String(req.headers['x-forwarded-for'] || req.socket.remoteAddress || 'unknown')
+        .split(',')[0]
+        .trim();
+    const now = Date.now();
+    const bucket = codeAuthAttempts.get(ip);
+    if (bucket && bucket.resetAt > now && bucket.count >= CODE_AUTH_MAX_ATTEMPTS) {
+      res.status(429).json({
+        error: 'Trop de tentatives. Patientez quelques minutes avant de réessayer.',
+      });
+      return;
+    }
+    if (!bucket || bucket.resetAt <= now) {
+      codeAuthAttempts.set(ip, { count: 1, resetAt: now + CODE_AUTH_WINDOW_MS });
+    } else {
+      bucket.count += 1;
+    }
+
+    try {
+      const body = req.body as {
+        code?: string;
+        shopName?: string;
+        city?: string;
+        district?: string;
+      };
+      const result = await signInWithAccessCodeInSql(String(body?.code || ''), {
+        shopName: typeof body?.shopName === 'string' ? body.shopName : undefined,
+        city: typeof body?.city === 'string' ? body.city : undefined,
+        district: typeof body?.district === 'string' ? body.district : undefined,
+      });
+
+      const token = createCodeSessionToken({
+        uid: result.uid,
+        shopId: result.shop.id,
+        subId: result.subscription.id,
+        code: result.code,
+        name: result.shop.name,
+      });
+
+      shops.set(result.shop.shopCode, {
+        ownerId: result.shop.ownerId,
+        shopId: result.shop.id,
+        shopCode: result.shop.shopCode,
+        name: result.shop.name,
+        city: result.shop.city,
+        district: result.shop.district,
+        pin: result.shop.pin,
+        bwA4Price: result.shop.bwA4Price,
+        colorA4Price: result.shop.colorA4Price,
+        bwA3Price: result.shop.bwA3Price,
+        colorA3Price: result.shop.colorA3Price,
+        idPhotoPrice: result.shop.idPhotoPrice,
+        laminationPrice: result.shop.laminationPrice,
+        bindingPrice: result.shop.bindingPrice,
+      });
+
+      codeAuthAttempts.delete(ip);
+      res.json({
+        token,
+        code: result.code,
+        isNew: result.isNew,
+        shop: result.shop,
+        subscription: result.subscription,
+      });
+    } catch (error) {
+      if (error instanceof AccessCodeAuthError) {
+        res.status(error.statusCode).json({ error: error.message });
+        return;
+      }
+      console.error('POST /api/auth/access-code failed:', error);
+      res.status(500).json({
+        error: 'Connexion par code impossible pour le moment. Réessayez.',
+      });
+    }
   });
 
   // ---------- API sécurisée Cloud SQL (PostgreSQL + Drizzle ORM) ----------

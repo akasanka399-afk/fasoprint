@@ -97,6 +97,7 @@ interface DashboardProps {
   user: User | null;
   shop: Shop;
   isDemo: boolean;
+  sessionCode?: string | null;
   onShopUpdated: (next: Shop) => void;
   onSignOut: () => void;
   onSignInFromDemo: () => void;
@@ -128,6 +129,7 @@ export function Dashboard({
   user,
   shop,
   isDemo,
+  sessionCode,
   onShopUpdated,
   onSignOut,
   onSignInFromDemo,
@@ -231,15 +233,15 @@ export function Dashboard({
     }).catch(() => {});
   }, [publicShopCard]);
 
-  // Charger l'historique et les ventes POS pour un compte connecté (Cloud SQL prioritaire)
+  // Charger l'historique et les ventes POS pour un compte connecté (Google ou code d'accès)
   useEffect(() => {
-    if (isDemo || !user) return;
+    if (isDemo) return;
     let active = true;
     setRecordsLoading(true);
     Promise.all([
       sqlFetchPrintRecords(200, 0)
         .then((res) => res.records)
-        .catch(() => fetchPrintRecords(user.uid, shop.id)),
+        .catch(() => (user ? fetchPrintRecords(user.uid, shop.id) : ([] as PrintRecord[]))),
       sqlFetchPosSales(200, 0)
         .then((res) => res.sales)
         .catch(() => [] as PosSale[]),
@@ -266,7 +268,7 @@ export function Dashboard({
   useEffect(() => {
     let active = true;
     const currentShop = shopRef.current;
-    if (isDemo || !user) {
+    if (isDemo) {
       fetch('/api/admin/subscriptions')
         .then((res) => res.json())
         .then((data: { subscriptions?: PlatformSubscription[] }) => {
@@ -287,9 +289,11 @@ export function Dashboard({
         if (active) setSubscription(sub);
       })
       .catch(() =>
-        loadOrCreateShopSubscription(currentShop).then((sub) => {
-          if (active) setSubscription(sub);
-        })
+        user
+          ? loadOrCreateShopSubscription(currentShop).then((sub) => {
+              if (active) setSubscription(sub);
+            })
+          : undefined
       )
       .catch((err) => {
         console.error('Erreur chargement abonnement:', err);
@@ -306,7 +310,7 @@ export function Dashboard({
     setRedeemingCode(true);
     setRedeemFeedback(null);
     try {
-      if (isDemo || !user) {
+      if (isDemo) {
         const res = await fetch('/api/access-codes/redeem', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -332,8 +336,8 @@ export function Dashboard({
         try {
           nextSub = await sqlRedeemAccessCode(cleaned);
         } catch (sqlErr) {
-          // Si le code n'existe que dans l'ancien stockage, tenter Firestore
-          if (sqlErr instanceof Error && /introuvable/i.test(sqlErr.message)) {
+          // Si le code n'existe que dans l'ancien stockage, tenter Firestore (compte Google uniquement)
+          if (user && sqlErr instanceof Error && /introuvable/i.test(sqlErr.message)) {
             const currentSub = subscription || (await loadOrCreateShopSubscription(shop));
             const result = await redeemAccessCodeAtomic(shop, currentSub, cleaned);
             nextSub = result.subscription;
@@ -442,7 +446,7 @@ export function Dashboard({
         const data = (await res.json()) as { job: LivePrintJob };
 
         const summary = job.files.map((f) => f.originalName).join(', ').slice(0, 200);
-        if (!isDemo && user) {
+        if (!isDemo) {
           const payload = {
             jobCode: job.jobCode,
             customerName: job.customerName,
@@ -458,9 +462,10 @@ export function Dashboard({
             paymentMethod,
             source: job.source,
           };
-          const saved = await sqlSavePrintRecord(payload).catch(() =>
-            savePrintRecord(shop, payload)
-          );
+          const saved = await sqlSavePrintRecord(payload).catch((err) => {
+            if (user) return savePrintRecord(shop, payload);
+            throw err;
+          });
           setRecords((prev) => [saved, ...prev]);
         } else {
           setRecords((prev) => {
@@ -770,7 +775,7 @@ export function Dashboard({
     setSavingSettings(true);
     setSettingsFeedback(null);
     try {
-      if (isDemo || !user) {
+      if (isDemo) {
         const updated: Shop = {
           ...shop,
           name: draft.name.trim() || shop.name,
@@ -807,7 +812,10 @@ export function Dashboard({
           idPhotoPrice: Number(draft.idPhotoPrice),
           laminationPrice: Number(draft.laminationPrice),
           bindingPrice: Number(draft.bindingPrice),
-        }).catch(() => updateShopSettings(shop, draft));
+        }).catch((err) => {
+          if (user) return updateShopSettings(shop, draft);
+          throw err;
+        });
         onShopUpdated(updated);
         setSettingsFeedback({
           type: 'ok',
@@ -834,7 +842,7 @@ export function Dashboard({
         unitPriceFcfa: number;
       }[]
     ): Promise<PosSale[]> => {
-      if (isDemo || !user) {
+      if (isDemo) {
         const ticketCode = `V-${Math.floor(100 + Math.random() * 900)}`;
         const nowIso = new Date().toISOString();
         const created: PosSale[] = items.map((item, idx) => ({
@@ -857,7 +865,7 @@ export function Dashboard({
       setPosSales((prev) => [...created, ...prev]);
       return created;
     },
-    [isDemo, user, shop.ownerId, shop.id]
+    [isDemo, shop.ownerId, shop.id]
   );
 
   const handleDeletePosSale = useCallback(
@@ -867,7 +875,7 @@ export function Dashboard({
         return;
       }
       setConfirmDeleteSaleId(null);
-      if (isDemo || !user) {
+      if (isDemo) {
         setPosSales((prev) => prev.filter((s) => s.id !== saleId));
         return;
       }
@@ -878,7 +886,7 @@ export function Dashboard({
         console.error('Erreur suppression vente POS:', err);
       }
     },
-    [confirmDeleteSaleId, isDemo, user]
+    [confirmDeleteSaleId, isDemo]
   );
 
   const unifiedLedger = useMemo(() => {
@@ -1138,10 +1146,16 @@ export function Dashboard({
               )}
               <div className="min-w-0">
                 <p className="text-xs font-medium text-slate-900 truncate">
-                  {user?.displayName || 'Mode aperçu'}
+                  {sessionCode
+                    ? 'Accès par code'
+                    : user?.displayName || 'Mode aperçu'}
                 </p>
                 <p className="text-[11px] text-slate-500 truncate">
-                  {isDemo ? 'Non connecté' : 'Compte vérifié'}
+                  {isDemo
+                    ? 'Non connecté'
+                    : sessionCode
+                      ? sessionCode
+                      : 'Compte vérifié'}
                 </p>
               </div>
             </div>

@@ -236,3 +236,25 @@ export async function sqlDeletePosSale(saleId: string): Promise<void> {
   });
   await parseJsonOrThrow<{ ok: boolean }>(res);
 }
+
+export interface AccessCodeSignInResult {
+  token: string;
+  code: string;
+  isNew: boolean;
+  shop: Shop;
+  subscription: PlatformSubscription;
+}
+
+export async function sqlSignInWithAccessCode(input: {
+  code: string;
+  shopName?: string;
+  city?: string;
+  district?: string;
+}): Promise<AccessCodeSignInResult> {
+  const res = await fetch('/api/auth/access-code', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  });
+  return parseJsonOrThrow<AccessCodeSignInResult>(res);
+}

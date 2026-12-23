@@ -847,8 +847,10 @@ export function AdminDashboard({ user, isDemo, onBack, onLock }: AdminDashboardP
                   Secrétariat « {createdSubNotice.shopName} » créé avec succès.
                 </p>
                 {createdSubNotice.code && (
-                  <p className="text-xs text-emerald-800 mt-0.5 font-mono tabular-nums">
-                    Code d’accès : {createdSubNotice.code}
+                  <p className="text-xs text-emerald-800 mt-0.5 tabular-nums">
+                    Code de connexion &amp; d’accès :{' '}
+                    <span className="font-mono font-semibold">{createdSubNotice.code}</span>
+                    {' — '}à transmettre au gérant pour ouvrir son espace.
                   </p>
                 )}
               </div>

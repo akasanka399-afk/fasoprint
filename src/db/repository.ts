@@ -1102,3 +1102,283 @@ export async function deletePosSaleInSql(uid: string, saleId: string) {
     handleDbError('deletePosSaleInSql', error);
   }
 }
+
+export async function isCodeSessionActiveInSql(uid: string, subId: string): Promise<boolean> {
+  if (!uid.startsWith('code_') || !subId) return false;
+  try {
+    const rows = await db
+      .select({
+        status: subscriptions.status,
+        expiresAt: subscriptions.expiresAt,
+      })
+      .from(subscriptions)
+      .where(and(eq(subscriptions.subId, subId), eq(subscriptions.ownerUid, uid)))
+      .limit(1);
+    const row = rows[0];
+    if (!row) return false;
+    if (row.status === 'suspended' || row.status === 'expired') return false;
+    if (row.expiresAt.getTime() <= Date.now()) return false;
+    return true;
+  } catch (error) {
+    console.error('Database error (isCodeSessionActiveInSql):', error);
+    return false;
+  }
+}
+
+export class AccessCodeAuthError extends Error {
+  statusCode: number;
+  constructor(message: string, statusCode: number) {
+    super(message);
+    this.statusCode = statusCode;
+  }
+}
+
+export async function signInWithAccessCodeInSql(
+  rawCode: string,
+  shopDetails?: { shopName?: string; city?: string; district?: string }
+) {
+  const code = cleanText(rawCode, 32).toUpperCase();
+  if (!ACCESS_CODE_REGEX.test(code)) {
+    throw new AccessCodeAuthError(
+      'Format de code invalide (ex. FP-PRO-XXXX-XXXX).',
+      400
+    );
+  }
+
+  try {
+    return await db.transaction(async (tx) => {
+      const codeRows = await tx
+        .select()
+        .from(accessCodes)
+        .where(eq(accessCodes.code, code))
+        .limit(1);
+
+      const found = codeRows[0];
+      if (!found) {
+        throw new AccessCodeAuthError(
+          'Code d’accès introuvable. Vérifiez la saisie.',
+          404
+        );
+      }
+      if (found.status === 'revoked') {
+        throw new AccessCodeAuthError(
+          'Ce code d’accès a été révoqué par l’administration.',
+          403
+        );
+      }
+
+      // Connexion récurrente avec un code déjà lié à un espace créé par code
+      if (found.status === 'used') {
+        if (!found.usedByUid || !found.usedByUid.startsWith('code_')) {
+          throw new AccessCodeAuthError(
+            'Ce code a déjà été utilisé sur un compte Google. Connectez-vous avec Google ou demandez un code de connexion à l’administration.',
+            409
+          );
+        }
+
+        const existingShopRows = await tx
+          .select()
+          .from(shops)
+          .where(eq(shops.ownerUid, found.usedByUid))
+          .limit(1);
+        const existingShop = existingShopRows[0];
+        if (!existingShop) {
+          throw new AccessCodeAuthError(
+            'Secrétariat associé introuvable. Contactez l’administration.',
+            404
+          );
+        }
+
+        const subRows = await tx
+          .select()
+          .from(subscriptions)
+          .where(eq(subscriptions.ownerUid, found.usedByUid))
+          .orderBy(desc(subscriptions.createdAt))
+          .limit(1);
+        const sub = subRows[0];
+        if (!sub) {
+          throw new AccessCodeAuthError(
+            'Abonnement associé introuvable. Contactez l’administration.',
+            404
+          );
+        }
+        if (sub.status === 'suspended') {
+          throw new AccessCodeAuthError(
+            'Votre abonnement est suspendu. Contactez le 70 47 83 22 / 76 12 78 09.',
+            403
+          );
+        }
+        if (sub.status === 'expired' || sub.expiresAt.getTime() <= Date.now()) {
+          throw new AccessCodeAuthError(
+            'Votre abonnement a expiré. Contactez le 70 47 83 22 / 76 12 78 09 pour le renouveler.',
+            403
+          );
+        }
+
+        return {
+          uid: found.usedByUid,
+          code,
+          isNew: false,
+          shop: mapShopRow(existingShop),
+          subscription: mapSubRow(sub),
+        };
+      }
+
+      // Première connexion avec un code disponible
+      const linkedSubRows = await tx
+        .select()
+        .from(subscriptions)
+        .where(eq(subscriptions.lastCodeUsed, code))
+        .orderBy(desc(subscriptions.createdAt))
+        .limit(1);
+      const linkedSub = linkedSubRows[0];
+
+      if (linkedSub) {
+        if (linkedSub.status === 'suspended') {
+          throw new AccessCodeAuthError(
+            'Cet abonnement est suspendu. Contactez le 70 47 83 22 / 76 12 78 09.',
+            403
+          );
+        }
+        if (
+          linkedSub.status === 'expired' ||
+          linkedSub.expiresAt.getTime() <= Date.now()
+        ) {
+          throw new AccessCodeAuthError(
+            'Cet abonnement a expiré. Contactez le 70 47 83 22 / 76 12 78 09.',
+            403
+          );
+        }
+      }
+
+      const codeHash = crypto.createHash('sha256').update(code).digest('hex').slice(0, 20);
+      const ownerUid = `code_${codeHash}`;
+
+      const city =
+        linkedSub?.city || cleanText(shopDetails?.city, 60) || 'Ouagadougou';
+      const district =
+        linkedSub?.district || cleanText(shopDetails?.district, 80) || 'Centre-ville';
+      const requestedName = cleanText(shopDetails?.shopName, 80);
+      const shopName =
+        linkedSub?.shopName ||
+        (requestedName.length >= 2 ? requestedName : 'Secrétariat FasoPrint');
+      const shopId =
+        linkedSub?.shopId || `shop_${crypto.randomBytes(8).toString('hex')}`;
+      const shopCode = linkedSub?.shopCode || makeShopCode(city);
+      const plan: PlanKey = (
+        (linkedSub?.plan || found.plan) in PLAN_PRICES
+          ? linkedSub?.plan || found.plan
+          : 'essential'
+      ) as PlanKey;
+
+      const userRows = await tx
+        .insert(users)
+        .values({
+          uid: ownerUid,
+          email: '',
+          displayName: shopName,
+        })
+        .onConflictDoUpdate({
+          target: users.uid,
+          set: {
+            displayName: shopName,
+            updatedAt: new Date(),
+          },
+        })
+        .returning();
+      const userRow = userRows[0];
+
+      const shopRows = await tx
+        .insert(shops)
+        .values({
+          shopId,
+          ownerUserId: userRow.id,
+          ownerUid,
+          shopCode,
+          name: shopName,
+          city,
+          district,
+          pin: makePin(),
+          phoneDisplay: '',
+          autoDeleteAfterPrint: true,
+        })
+        .returning();
+      const createdShop = shopRows[0];
+
+      // Verrouillage atomique du code pour empêcher une double création concurrente
+      const claimedCode = await tx
+        .update(accessCodes)
+        .set({
+          status: 'used',
+          usedByShopId: createdShop.shopId,
+          usedByShopName: createdShop.name,
+          usedByUid: ownerUid,
+          usedAt: new Date(),
+          updatedAt: new Date(),
+        })
+        .where(and(eq(accessCodes.id, found.id), eq(accessCodes.status, 'available')))
+        .returning();
+
+      if (!claimedCode[0]) {
+        throw new AccessCodeAuthError(
+          'Ce code vient d’être activé. Réessayez pour ouvrir votre espace.',
+          409
+        );
+      }
+
+      let finalSub: typeof subscriptions.$inferSelect;
+      if (linkedSub) {
+        const updatedSubs = await tx
+          .update(subscriptions)
+          .set({
+            shopRefId: createdShop.id,
+            shopId: createdShop.shopId,
+            ownerUid,
+            shopCode: createdShop.shopCode,
+            shopName: createdShop.name,
+            updatedAt: new Date(),
+          })
+          .where(eq(subscriptions.id, linkedSub.id))
+          .returning();
+        finalSub = updatedSubs[0];
+      } else {
+        const expiresAt = new Date(
+          Date.now() + found.durationDays * 24 * 60 * 60 * 1000
+        );
+        const insertedSubs = await tx
+          .insert(subscriptions)
+          .values({
+            subId: `sub_${createdShop.shopId}`,
+            shopRefId: createdShop.id,
+            shopId: createdShop.shopId,
+            ownerUid,
+            shopCode: createdShop.shopCode,
+            shopName: createdShop.name,
+            city: createdShop.city,
+            district: createdShop.district,
+            plan,
+            status: 'active',
+            monthlyPriceFcfa: PLAN_PRICES[plan],
+            paymentMethod: found.paymentMethod,
+            lastCodeUsed: code,
+            expiresAt,
+          })
+          .returning();
+        finalSub = insertedSubs[0];
+      }
+
+      return {
+        uid: ownerUid,
+        code,
+        isNew: true,
+        shop: mapShopRow(createdShop),
+        subscription: mapSubRow(finalSub),
+      };
+    });
+  } catch (error) {
+    if (error instanceof AccessCodeAuthError) {
+      throw error;
+    }
+    handleDbError('signInWithAccessCodeInSql', error);
+  }
+}

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import {
   ArrowRight,
+  KeyRound,
   MessageCircle,
   Phone,
   QrCode,
@@ -18,6 +19,7 @@ import { HelpModal } from './HelpModal';
 
 interface LandingPageProps {
   onSignIn: () => void;
+  onOpenCodeLogin: () => void;
   onEnterDemo: () => void;
   onOpenCustomerDemo: () => void;
   onOpenAdmin: () => void;
@@ -27,6 +29,7 @@ interface LandingPageProps {
 
 export function LandingPage({
   onSignIn,
+  onOpenCodeLogin,
   onEnterDemo,
   onOpenCustomerDemo,
   onOpenAdmin,
@@ -88,14 +91,24 @@ export function LandingPage({
             </button>
           </nav>
 
-          <button
-            type="button"
-            onClick={onSignIn}
-            disabled={authLoading}
-            className="px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
-          >
-            {authLoading ? 'Connexion...' : 'Ouvrir mon espace'}
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenCodeLogin}
+              className="hidden sm:inline-flex items-center gap-1.5 px-3.5 py-2 text-sm font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <KeyRound className="w-4 h-4 text-[#1D4ED8]" />
+              Code d’accès
+            </button>
+            <button
+              type="button"
+              onClick={onSignIn}
+              disabled={authLoading}
+              className="px-4 py-2 text-sm font-medium text-white bg-[#1D4ED8] rounded-lg hover:bg-[#1E40AF] transition-colors whitespace-nowrap shrink-0 cursor-pointer disabled:opacity-60"
+            >
+              {authLoading ? 'Connexion...' : 'Ouvrir mon espace'}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -131,6 +144,14 @@ export function LandingPage({
                 >
                   Créer mon secrétariat
                   <ArrowRight className="w-4 h-4" />
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenCodeLogin}
+                  className="inline-flex items-center gap-2 px-5 py-3 text-sm font-medium text-[#1D4ED8] bg-[#EFF6FF] border border-blue-200 rounded-lg hover:bg-blue-100 transition-colors cursor-pointer whitespace-nowrap"
+                >
+                  <KeyRound className="w-4 h-4" />
+                  Entrer avec un code
                 </button>
                 <button
                   type="button"

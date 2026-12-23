@@ -7,15 +7,17 @@ import { Dashboard } from './components/Dashboard';
 import { AdminDashboard } from './components/AdminDashboard';
 import { AdminPinModal } from './components/AdminPinModal';
 import { CustomerSenderPage } from './components/CustomerSenderPage';
+import { AccessCodeLoginModal } from './components/AccessCodeLoginModal';
 import { OfflineIndicator } from './components/PWAInstallButton';
 import {
   auth,
   completeGoogleRedirectSignIn,
   loadOrCreateUserShop,
+  setCustomSessionToken,
   signInWithGoogleAccount,
   signOutAccount,
 } from './lib/firebase';
-import { sqlSyncOrLoadOwnerShop } from './lib/sql-api';
+import { sqlSyncOrLoadOwnerShop, type AccessCodeSignInResult } from './lib/sql-api';
 import { PLATFORM_ADMIN_EMAIL } from './lib/plans';
 import { DEMO_SHOP, type Shop } from './types';
 
@@ -70,6 +72,11 @@ function FasoPrintApp() {
   const [shopLoading, setShopLoading] = useState(false);
   const [demoMode, setDemoMode] = useState(false);
   const [demoShop, setDemoShop] = useState<Shop>(DEMO_FULL_SHOP);
+  const [codeSession, setCodeSession] = useState<{
+    code: string;
+    shop: Shop;
+  } | null>(null);
+  const [codeLoginOpen, setCodeLoginOpen] = useState(false);
   const [adminUnlocked, setAdminUnlocked] = useState(() => {
     try {
       return sessionStorage.getItem('fasoprint_admin_unlocked') === '1';
@@ -126,6 +133,8 @@ function FasoPrintApp() {
       setUser(nextUser);
       setAuthReady(true);
       if (nextUser) {
+        setCustomSessionToken(null);
+        setCodeSession(null);
         setShopLoading(true);
         try {
           const firestoreShop = await loadOrCreateUserShop(
@@ -227,13 +236,31 @@ function FasoPrintApp() {
     }
   };
 
+  const handleCodeLoginSuccess = (result: AccessCodeSignInResult) => {
+    setCustomSessionToken(result.token);
+    setCodeSession({ code: result.code, shop: result.shop });
+    setDemoMode(false);
+    setCodeLoginOpen(false);
+    setAuthError(null);
+    navigateToHome();
+  };
+
   const handleSignOut = async () => {
+    if (codeSession && !user) {
+      setCustomSessionToken(null);
+      setCodeSession(null);
+      setDemoMode(false);
+      navigateToHome();
+      return;
+    }
     if (demoMode && !user) {
       setDemoMode(false);
       navigateToHome();
       return;
     }
     await signOutAccount();
+    setCustomSessionToken(null);
+    setCodeSession(null);
     setShop(null);
     setDemoMode(false);
     navigateToHome();
@@ -306,6 +333,31 @@ function FasoPrintApp() {
     );
   }
 
+  if (codeSession) {
+    return (
+      <>
+        <Dashboard
+          user={null}
+          shop={codeSession.shop}
+          isDemo={false}
+          sessionCode={codeSession.code}
+          onShopUpdated={(nextShop) =>
+            setCodeSession((prev) => (prev ? { ...prev, shop: nextShop } : null))
+          }
+          onSignOut={handleSignOut}
+          onSignInFromDemo={handleSignIn}
+          onOpenAdmin={requestAdminAccess}
+        />
+        {pinModalOpen && (
+          <AdminPinModal
+            onSuccess={handleAdminPinSuccess}
+            onCancel={() => setPinModalOpen(false)}
+          />
+        )}
+      </>
+    );
+  }
+
   if (demoMode) {
     return (
       <>
@@ -332,12 +384,19 @@ function FasoPrintApp() {
     <>
       <LandingPage
         onSignIn={handleSignIn}
+        onOpenCodeLogin={() => setCodeLoginOpen(true)}
         onEnterDemo={() => setDemoMode(true)}
         onOpenCustomerDemo={() => navigateToSender(DEMO_SHOP.shopCode)}
         onOpenAdmin={requestAdminAccess}
         authLoading={authLoading}
         authError={authError}
       />
+      {codeLoginOpen && (
+        <AccessCodeLoginModal
+          onSuccess={handleCodeLoginSuccess}
+          onClose={() => setCodeLoginOpen(false)}
+        />
+      )}
       {pinModalOpen && (
         <AdminPinModal
           onSuccess={handleAdminPinSuccess}
