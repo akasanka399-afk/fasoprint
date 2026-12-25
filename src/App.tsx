@@ -152,7 +152,7 @@ function FasoPrintApp() {
   }, [route.mode]);
 
   const navigateToSender = (shopCode: string) => {
-    window.history.pushState({}, '', `/s/${shopCode}`);
+    window.history.pushState({}, '', `/?s=${encodeURIComponent(shopCode)}`);
     setRoute({ mode: 'sender', shopCode });
   };
 

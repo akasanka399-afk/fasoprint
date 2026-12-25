@@ -37,5 +37,5 @@ export function getPublicAppOrigin(): string {
 }
 
 export function getShopShareUrl(shopCode: string): string {
-  return `${getPublicAppOrigin()}/s/${encodeURIComponent(shopCode.toUpperCase())}`;
+  return `${getPublicAppOrigin()}/?s=${encodeURIComponent(shopCode.toUpperCase())}`;
 }

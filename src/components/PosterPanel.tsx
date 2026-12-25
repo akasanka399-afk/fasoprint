@@ -22,7 +22,7 @@ export function PosterPanel({ shop, onOpenSenderPreview }: PosterPanelProps) {
   const [originSaved, setOriginSaved] = useState(false);
 
   const originBase = customOrigin || window.location.origin;
-  const shareUrl = `${originBase.replace(/\/+$/, '')}/s/${encodeURIComponent(shop.shopCode)}`;
+  const shareUrl = `${originBase.replace(/\/+$/, '')}/?s=${encodeURIComponent(shop.shopCode)}`;
   const usingDevOrigin = isPrivateDevOrigin() && !customOrigin;
 
   const handleSaveOrigin = () => {
