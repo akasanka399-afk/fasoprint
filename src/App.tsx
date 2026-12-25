@@ -19,6 +19,7 @@ import {
 } from './lib/firebase';
 import { sqlSyncOrLoadOwnerShop, type AccessCodeSignInResult } from './lib/sql-api';
 import { PLATFORM_ADMIN_EMAIL } from './lib/plans';
+import { getInitialRoute } from './lib/route';
 import { DEMO_SHOP, type Shop } from './types';
 
 const DEMO_FULL_SHOP: Shop = {
@@ -39,27 +40,6 @@ const DEMO_FULL_SHOP: Shop = {
   laminationPrice: DEMO_SHOP.laminationPrice,
   bindingPrice: DEMO_SHOP.bindingPrice,
 };
-
-function getInitialRoute(): { mode: 'app' | 'sender' | 'admin'; shopCode: string } {
-  const pathname = window.location.pathname;
-  if (/^\/admin\/?$/.test(pathname)) {
-    return { mode: 'admin', shopCode: DEMO_SHOP.shopCode };
-  }
-  const pathMatch = pathname.match(/^\/s\/([A-Za-z0-9-]+)\/?$/);
-  if (pathMatch) {
-    return { mode: 'sender', shopCode: pathMatch[1].toUpperCase() };
-  }
-  const params = new URLSearchParams(window.location.search);
-  const queryCode = (params.get('s') || '').trim().toUpperCase();
-  if (/^[A-Z0-9-]{4,24}$/.test(queryCode)) {
-    return { mode: 'sender', shopCode: queryCode };
-  }
-  const hashMatch = window.location.hash.match(/^#\/s\/([A-Za-z0-9-]+)\/?$/);
-  if (hashMatch) {
-    return { mode: 'sender', shopCode: hashMatch[1].toUpperCase() };
-  }
-  return { mode: 'app', shopCode: DEMO_SHOP.shopCode };
-}
 
 function FasoPrintApp() {
   const [route, setRoute] = useState(getInitialRoute);
@@ -93,6 +73,7 @@ function FasoPrintApp() {
   }, []);
 
   useEffect(() => {
+    if (route.mode === 'sender') return;
     try {
       const isStandalone =
         typeof window !== 'undefined' &&
@@ -112,9 +93,10 @@ function FasoPrintApp() {
     } catch {
       // Service worker ignore si indisponible
     }
-  }, []);
+  }, [route.mode]);
 
   useEffect(() => {
+    if (route.mode === 'sender') return;
     completeGoogleRedirectSignIn().catch((err) => {
       const code =
         typeof err === 'object' && err !== null && 'code' in err
@@ -131,9 +113,10 @@ function FasoPrintApp() {
         setAuthError('La connexion Google n’a pas pu aboutir. Réessayez.');
       }
     });
-  }, []);
+  }, [route.mode]);
 
   useEffect(() => {
+    if (route.mode === 'sender') return;
     const unsubscribe = onAuthStateChanged(auth, async (nextUser) => {
       setUser(nextUser);
       setAuthReady(true);
@@ -166,7 +149,7 @@ function FasoPrintApp() {
       }
     });
     return unsubscribe;
-  }, []);
+  }, [route.mode]);
 
   const navigateToSender = (shopCode: string) => {
     window.history.pushState({}, '', `/s/${shopCode}`);

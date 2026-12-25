@@ -2,7 +2,10 @@ import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   ArrowLeft,
   Camera,
+  Check,
   CheckCircle2,
+  Copy,
+  ExternalLink,
   FileText,
   ImagePlus,
   MapPin,
@@ -22,7 +25,6 @@ import type {
   PublicShop,
 } from '../types';
 import { DEMO_SHOP } from '../types';
-import { fetchPublicShopFromFirestore } from '../lib/firebase';
 import { calculateJobPriceFcfa, formatFcfa, formatFileSize } from '../lib/pricing';
 
 interface CustomerSenderPageProps {
@@ -97,6 +99,41 @@ function buildSafeFileName(file: File, idx: number): string {
   return cleaned;
 }
 
+function detectInAppBrowser(): { isInApp: boolean; isAndroid: boolean } {
+  if (typeof navigator === 'undefined') {
+    return { isInApp: false, isAndroid: false };
+  }
+  const ua = navigator.userAgent || '';
+  const isAndroid = /Android/i.test(ua);
+  const isInApp =
+    /; wv\b/i.test(ua) ||
+    /FBAN|FBAV|Instagram|Line\/|MicroMessenger|Twitter|Snapchat|GSA\/|GoogleLens|MiuiBrowser.*QQ/i.test(
+      ua
+    ) ||
+    (isAndroid && /Version\/\d+\.\d+.*Chrome\//i.test(ua));
+  return { isInApp, isAndroid };
+}
+
+function readCachedShop(code: string): PublicShop | null {
+  try {
+    const raw = sessionStorage.getItem(`fasoprint_shop_${code.toUpperCase()}`);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<PublicShop>;
+    if (!parsed.shopCode || !parsed.name || !parsed.pin) return null;
+    return parsed as PublicShop;
+  } catch {
+    return null;
+  }
+}
+
+function writeCachedShop(shop: PublicShop): void {
+  try {
+    sessionStorage.setItem(`fasoprint_shop_${shop.shopCode.toUpperCase()}`, JSON.stringify(shop));
+  } catch {
+    // Ignorer si sessionStorage indisponible
+  }
+}
+
 export function CustomerSenderPage({
   shopCode,
   initialShop,
@@ -104,8 +141,16 @@ export function CustomerSenderPage({
   embedded = false,
   onJobSent,
 }: CustomerSenderPageProps) {
-  const [shop, setShop] = useState<PublicShop | null>(initialShop ?? null);
-  const [loadingShop, setLoadingShop] = useState(!initialShop);
+  const [shop, setShop] = useState<PublicShop | null>(() => {
+    if (initialShop) return initialShop;
+    if (shopCode.toUpperCase() === DEMO_SHOP.shopCode) return DEMO_SHOP;
+    return readCachedShop(shopCode);
+  });
+  const [loadingShop, setLoadingShop] = useState(() => {
+    if (initialShop) return false;
+    if (shopCode.toUpperCase() === DEMO_SHOP.shopCode) return false;
+    return !readCachedShop(shopCode);
+  });
   const [shopError, setShopError] = useState<string | null>(null);
 
   const [selectedFiles, setSelectedFiles] = useState<SelectedFileItem[]>([]);
@@ -123,49 +168,89 @@ export function CustomerSenderPage({
   const [fileNotice, setFileNotice] = useState<string | null>(null);
   const [sentJob, setSentJob] = useState<LivePrintJob | null>(null);
   const [isDragging, setIsDragging] = useState(false);
+  const [linkCopied, setLinkCopied] = useState(false);
+
+  const browserEnv = useMemo(() => detectInAppBrowser(), []);
+  const chromeIntentUrl = useMemo(() => {
+    if (typeof window === 'undefined' || !browserEnv.isAndroid) return '';
+    const raw = window.location.href;
+    const withoutScheme = raw.replace(/^https?:\/\//i, '');
+    const scheme = raw.startsWith('http://') ? 'http' : 'https';
+    return `intent://${withoutScheme}#Intent;scheme=${scheme};package=com.android.chrome;end`;
+  }, [browserEnv.isAndroid]);
+
+  const handleCopyPageLink = async () => {
+    try {
+      await navigator.clipboard.writeText(window.location.href);
+      setLinkCopied(true);
+      window.setTimeout(() => setLinkCopied(false), 2000);
+    } catch {
+      setLinkCopied(false);
+    }
+  };
 
   useEffect(() => {
     if (initialShop) {
       setShop(initialShop);
+      writeCachedShop(initialShop);
       setLoadingShop(false);
       return;
     }
 
     let active = true;
-    setLoadingShop(true);
+    const cached = readCachedShop(shopCode);
+    if (cached) {
+      setShop(cached);
+      setLoadingShop(false);
+    } else if (shopCode.toUpperCase() !== DEMO_SHOP.shopCode) {
+      setLoadingShop(true);
+    }
     setShopError(null);
+
+    const controller = new AbortController();
+    const timeoutId = window.setTimeout(() => controller.abort(), 7000);
 
     const resolveShop = async () => {
       try {
-        const res = await fetch(`/api/shops/${encodeURIComponent(shopCode)}`);
+        const res = await fetch(`/api/shops/${encodeURIComponent(shopCode)}`, {
+          signal: controller.signal,
+        });
         if (res.ok) {
           const data = (await res.json()) as PublicShop;
+          writeCachedShop(data);
           if (active) setShop(data);
           return;
         }
-        const fromFirestore = await fetchPublicShopFromFirestore(shopCode);
-        if (fromFirestore) {
-          // Miroir sur le serveur pour permettre l'envoi immédiat
-          await fetch('/api/shops/sync', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(fromFirestore),
-          }).catch(() => {});
-          if (active) setShop(fromFirestore);
-          return;
+        if (res.status === 404) {
+          // Chargement paresseux de Firebase uniquement si absent du serveur SQL
+          const { fetchPublicShopFromFirestore } = await import('../lib/firebase');
+          const fromFirestore = await fetchPublicShopFromFirestore(shopCode);
+          if (fromFirestore) {
+            writeCachedShop(fromFirestore);
+            void fetch('/api/shops/sync', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify(fromFirestore),
+            }).catch(() => {});
+            if (active) setShop(fromFirestore);
+            return;
+          }
         }
         if (shopCode.toUpperCase() === DEMO_SHOP.shopCode) {
           if (active) setShop(DEMO_SHOP);
           return;
         }
-        if (active) setShopError('Ce secrétariat est introuvable. Vérifiez le QR code affiché au comptoir.');
+        if (active && !cached) {
+          setShopError('Ce secrétariat est introuvable. Vérifiez le QR code affiché au comptoir.');
+        }
       } catch {
         if (shopCode.toUpperCase() === DEMO_SHOP.shopCode && active) {
           setShop(DEMO_SHOP);
-        } else if (active) {
+        } else if (active && !cached) {
           setShopError('Connexion impossible pour le moment. Réessayez dans quelques secondes.');
         }
       } finally {
+        window.clearTimeout(timeoutId);
         if (active) setLoadingShop(false);
       }
     };
@@ -173,6 +258,8 @@ export function CustomerSenderPage({
     void resolveShop();
     return () => {
       active = false;
+      window.clearTimeout(timeoutId);
+      controller.abort();
     };
   }, [shopCode, initialShop]);
 
@@ -564,6 +651,33 @@ export function CustomerSenderPage({
                 </h2>
               </div>
 
+              {browserEnv.isInApp && !embedded && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2.5">
+                  <p className="text-xs text-amber-900 leading-relaxed">
+                    Vous êtes dans le lecteur intégré du scanner QR. Si l’ajout de fichier ne fonctionne pas ici, ouvrez cette page dans votre navigateur habituel.
+                  </p>
+                  <div className="flex flex-wrap gap-2">
+                    {chromeIntentUrl && (
+                      <a
+                        href={chromeIntentUrl}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-900 text-white text-xs font-medium hover:bg-amber-950 transition-colors"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5" />
+                        Ouvrir dans Chrome
+                      </a>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleCopyPageLink}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-white border border-amber-300 text-amber-900 text-xs font-medium hover:bg-amber-100 transition-colors cursor-pointer"
+                    >
+                      {linkCopied ? <Check className="w-3.5 h-3.5 text-emerald-600" /> : <Copy className="w-3.5 h-3.5" />}
+                      {linkCopied ? 'Lien copié' : 'Copier le lien'}
+                    </button>
+                  </div>
+                </div>
+              )}
+
               <div className="grid grid-cols-3 gap-2.5 sm:gap-3">
                 <div className="relative isolate overflow-hidden min-h-[86px] rounded-xl bg-[#1D4ED8] text-white hover:bg-[#1E40AF] transition-colors">
                   <div className="w-full h-full flex flex-col items-center justify-center gap-1.5 px-2 py-3.5 text-center pointer-events-none select-none">
@@ -617,7 +731,7 @@ export function CustomerSenderPage({
                 </div>
               </div>
 
-              {/* Sélecteur natif visible sans masque ni filtre (garantit le fonctionnement sur tous les appareils et WebViews) */}
+              {/* Sélecteur natif visible sans masque, sans filtre ni multiple (compatibilité maximale avec tous les scanners QR et WebViews Android) */}
               <div
                 className={`rounded-xl border border-dashed p-3 transition-colors ${
                   isDragging
@@ -630,13 +744,12 @@ export function CustomerSenderPage({
                   <span>
                     {isDragging
                       ? 'Déposez vos fichiers ici'
-                      : 'Sélection directe (photo ou PDF)'}
+                      : 'Sélection directe (photo ou PDF — vous pouvez ajouter plusieurs fichiers un par un)'}
                   </span>
                 </div>
                 <input
                   type="file"
-                  multiple
-                  aria-label="Sélectionner des photos ou PDF directement sur votre appareil"
+                  aria-label="Sélectionner une photo ou un PDF directement sur votre appareil"
                   onChange={handleFileInputChange}
                   className="block w-full text-xs text-slate-600 cursor-pointer file:mr-3 file:rounded-lg file:border-0 file:bg-[#1D4ED8] file:px-3.5 file:py-2 file:text-xs file:font-semibold file:text-white file:cursor-pointer hover:file:bg-[#1E40AF]"
                 />
